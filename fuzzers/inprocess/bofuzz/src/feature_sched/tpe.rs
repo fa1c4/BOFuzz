@@ -505,8 +505,7 @@ impl TpeOptimizer {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        let k = ((trials.len() as f64 * self.params.gamma).ceil() as usize)
-            .clamp(1, trials.len());
+        let k = ((trials.len() as f64 * self.params.gamma).ceil() as usize).clamp(1, trials.len());
 
         let threshold = trials[k - 1].reward;
 
@@ -576,7 +575,6 @@ impl TpeOptimizer {
         out
     }
 }
-
 
 #[cfg(test)]
 mod tests {

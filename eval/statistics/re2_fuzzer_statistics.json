@@ -1,22 +1,22 @@
 {
   "schema_version": 4,
-  "kind": "bofuzz-acfg-statistics-v1",
+  "kind": "bofuzz-facfg-statistics",
   "target": "fuzzer",
   "signal_source": "norm",
   "moran_edge_mode": "directed",
   "eps": 1e-08,
-  "ranking_metric": "abs_acfg_rds",
-  "ranking_semantics": "features are ranked by absolute signed ACFG-RDS; sign is preserved for interpretation",
+  "ranking_metric": "abs_facfg_rds",
+  "ranking_semantics": "features are ranked by absolute signed FACFG-RDS; sign is preserved for interpretation",
   "negative_scores_allowed_in_topk": true,
   "selection_views": {
     "available": [
-      "top6_abs_acfg_rds",
+      "top6_abs_facfg_rds",
       "top6_gini",
       "random6"
     ],
     "runtime_default": null,
     "runtime_semantics": "No selection view changes runtime behavior automatically; BOFuzz uses the vec-mask explicitly passed by the user.",
-    "analysis_note": "top6_abs_acfg_rds, top6_gini, and random6 are emitted for ablation experiments."
+    "analysis_note": "top6_abs_facfg_rds, top6_gini, and random6 are emitted for ablation experiments."
   },
   "selection_view_overlap": {
     "top6_abs_vs_gini": 4,
@@ -37,10 +37,10 @@
       "active_rate": 0.9982476635514018,
       "moran_i_rank_strength": 0.04119664711749257,
       "gini_strength": 0.17250248891668418,
-      "acfg_rds": 0.007106524162789811,
-      "abs_acfg_rds": 0.007106524162789811,
+      "facfg_rds": 0.007106524162789811,
+      "abs_facfg_rds": 0.007106524162789811,
       "sign": "positive",
-      "rank_by_abs_acfg_rds": 16,
+      "rank_by_abs_facfg_rds": 16,
       "rank_by_gini": 15
     },
     {
@@ -54,10 +54,10 @@
       "active_rate": 0.01616043613707165,
       "moran_i_rank_strength": 0.13009918365134007,
       "gini_strength": 0.9863382642579188,
-      "acfg_rds": 0.12832180298403498,
-      "abs_acfg_rds": 0.12832180298403498,
+      "facfg_rds": 0.12832180298403498,
+      "abs_facfg_rds": 0.12832180298403498,
       "sign": "positive",
-      "rank_by_abs_acfg_rds": 7,
+      "rank_by_abs_facfg_rds": 7,
       "rank_by_gini": 3
     },
     {
@@ -71,10 +71,10 @@
       "active_rate": 0.012850467289719626,
       "moran_i_rank_strength": 0.14054990902579761,
       "gini_strength": 0.9885839032168924,
-      "acfg_rds": 0.13894537766150214,
-      "abs_acfg_rds": 0.13894537766150214,
+      "facfg_rds": 0.13894537766150214,
+      "abs_facfg_rds": 0.13894537766150214,
       "sign": "positive",
-      "rank_by_abs_acfg_rds": 6,
+      "rank_by_abs_facfg_rds": 6,
       "rank_by_gini": 2
     },
     {
@@ -88,10 +88,10 @@
       "active_rate": 0.012169003115264797,
       "moran_i_rank_strength": 0.056934966477028795,
       "gini_strength": 0.9897479821049948,
-      "acfg_rds": 0.05635126818185478,
-      "abs_acfg_rds": 0.05635126818185478,
+      "facfg_rds": 0.05635126818185478,
+      "abs_facfg_rds": 0.05635126818185478,
       "sign": "positive",
-      "rank_by_abs_acfg_rds": 11,
+      "rank_by_abs_facfg_rds": 11,
       "rank_by_gini": 1
     },
     {
@@ -105,10 +105,10 @@
       "active_rate": 0.37860202492211836,
       "moran_i_rank_strength": -0.06159841579810802,
       "gini_strength": 0.6331136236517076,
-      "acfg_rds": -0.038998796237144764,
-      "abs_acfg_rds": 0.038998796237144764,
+      "facfg_rds": -0.038998796237144764,
+      "abs_facfg_rds": 0.038998796237144764,
       "sign": "negative",
-      "rank_by_abs_acfg_rds": 12,
+      "rank_by_abs_facfg_rds": 12,
       "rank_by_gini": 7
     },
     {
@@ -122,10 +122,10 @@
       "active_rate": 0.6719236760124611,
       "moran_i_rank_strength": 0.08458965013175399,
       "gini_strength": 0.43258540514709787,
-      "acfg_rds": 0.03659224807349606,
-      "abs_acfg_rds": 0.03659224807349606,
+      "facfg_rds": 0.03659224807349606,
+      "abs_facfg_rds": 0.03659224807349606,
       "sign": "positive",
-      "rank_by_abs_acfg_rds": 13,
+      "rank_by_abs_facfg_rds": 13,
       "rank_by_gini": 8
     },
     {
@@ -139,10 +139,10 @@
       "active_rate": 0.7757009345794392,
       "moran_i_rank_strength": 0.15397358414903145,
       "gini_strength": 0.38336729814573567,
-      "acfg_rds": 0.05902843694102926,
-      "abs_acfg_rds": 0.05902843694102926,
+      "facfg_rds": 0.05902843694102926,
+      "abs_facfg_rds": 0.05902843694102926,
       "sign": "positive",
-      "rank_by_abs_acfg_rds": 10,
+      "rank_by_abs_facfg_rds": 10,
       "rank_by_gini": 10
     },
     {
@@ -156,10 +156,10 @@
       "active_rate": 0.6709501557632399,
       "moran_i_rank_strength": 0.17155533076591012,
       "gini_strength": 0.4015261819239524,
-      "acfg_rds": 0.06888395695113665,
-      "abs_acfg_rds": 0.06888395695113665,
+      "facfg_rds": 0.06888395695113665,
+      "abs_facfg_rds": 0.06888395695113665,
       "sign": "positive",
-      "rank_by_abs_acfg_rds": 9,
+      "rank_by_abs_facfg_rds": 9,
       "rank_by_gini": 9
     },
     {
@@ -173,10 +173,10 @@
       "active_rate": 0.9407126168224299,
       "moran_i_rank_strength": -0.04009084733241727,
       "gini_strength": 0.1867175512119339,
-      "acfg_rds": -0.007485664839920446,
-      "abs_acfg_rds": 0.007485664839920446,
+      "facfg_rds": -0.007485664839920446,
+      "abs_facfg_rds": 0.007485664839920446,
       "sign": "negative",
-      "rank_by_abs_acfg_rds": 15,
+      "rank_by_abs_facfg_rds": 15,
       "rank_by_gini": 13
     },
     {
@@ -190,10 +190,10 @@
       "active_rate": 0.9283489096573209,
       "moran_i_rank_strength": -0.055555619842387695,
       "gini_strength": 0.18137453467757791,
-      "acfg_rds": -0.010076374697637483,
-      "abs_acfg_rds": 0.010076374697637483,
+      "facfg_rds": -0.010076374697637483,
+      "abs_facfg_rds": 0.010076374697637483,
       "sign": "negative",
-      "rank_by_abs_acfg_rds": 14,
+      "rank_by_abs_facfg_rds": 14,
       "rank_by_gini": 14
     },
     {
@@ -207,10 +207,10 @@
       "active_rate": 0.9283489096573209,
       "moran_i_rank_strength": 0.8094917317389929,
       "gini_strength": 0.3216058078440449,
-      "acfg_rds": 0.2603372423289937,
-      "abs_acfg_rds": 0.2603372423289937,
+      "facfg_rds": 0.2603372423289937,
+      "abs_facfg_rds": 0.2603372423289937,
       "sign": "positive",
-      "rank_by_abs_acfg_rds": 4,
+      "rank_by_abs_facfg_rds": 4,
       "rank_by_gini": 11
     },
     {
@@ -224,10 +224,10 @@
       "active_rate": 0.9407126168224299,
       "moran_i_rank_strength": 0.8801745928133361,
       "gini_strength": 0.28786595238227086,
-      "acfg_rds": 0.25337229742288847,
-      "abs_acfg_rds": 0.25337229742288847,
+      "facfg_rds": 0.25337229742288847,
+      "abs_facfg_rds": 0.25337229742288847,
       "sign": "positive",
-      "rank_by_abs_acfg_rds": 5,
+      "rank_by_abs_facfg_rds": 5,
       "rank_by_gini": 12
     },
     {
@@ -241,10 +241,10 @@
       "active_rate": 0.9994158878504673,
       "moran_i_rank_strength": 0.8807805207362602,
       "gini_strength": 0.11499878629516203,
-      "acfg_rds": 0.10128869087709072,
-      "abs_acfg_rds": 0.10128869087709072,
+      "facfg_rds": 0.10128869087709072,
+      "abs_facfg_rds": 0.10128869087709072,
       "sign": "positive",
-      "rank_by_abs_acfg_rds": 8,
+      "rank_by_abs_facfg_rds": 8,
       "rank_by_gini": 16
     },
     {
@@ -258,10 +258,10 @@
       "active_rate": 0.3628309968847352,
       "moran_i_rank_strength": 0.9120814551169827,
       "gini_strength": 0.6888689346180636,
-      "acfg_rds": 0.6283045802713291,
-      "abs_acfg_rds": 0.6283045802713291,
+      "facfg_rds": 0.6283045802713291,
+      "abs_facfg_rds": 0.6283045802713291,
       "sign": "positive",
-      "rank_by_abs_acfg_rds": 1,
+      "rank_by_abs_facfg_rds": 1,
       "rank_by_gini": 6
     },
     {
@@ -275,10 +275,10 @@
       "active_rate": 0.2123247663551402,
       "moran_i_rank_strength": 0.5985907215270478,
       "gini_strength": 0.7876752336448598,
-      "acfg_rds": 0.4714950864364626,
-      "abs_acfg_rds": 0.4714950864364626,
+      "facfg_rds": 0.4714950864364626,
+      "abs_facfg_rds": 0.4714950864364626,
       "sign": "positive",
-      "rank_by_abs_acfg_rds": 3,
+      "rank_by_abs_facfg_rds": 3,
       "rank_by_gini": 5
     },
     {
@@ -292,15 +292,15 @@
       "active_rate": 0.7038551401869159,
       "moran_i_rank_strength": 0.6321214274924758,
       "gini_strength": 0.8829824757323537,
-      "acfg_rds": 0.5581521430107758,
-      "abs_acfg_rds": 0.5581521430107758,
+      "facfg_rds": 0.5581521430107758,
+      "abs_facfg_rds": 0.5581521430107758,
       "sign": "positive",
-      "rank_by_abs_acfg_rds": 2,
+      "rank_by_abs_facfg_rds": 2,
       "rank_by_gini": 4
     }
   ],
   "top4": {
-    "selection_rule": "largest abs(acfg_rds)",
+    "selection_rule": "largest abs(facfg_rds)",
     "vec_mask": "0000000000100111",
     "features": [
       "S05",
@@ -312,39 +312,39 @@
       {
         "feature_id": "S05",
         "feature_name": "loop_nesting_depth",
-        "acfg_rds": 0.6283045802713291,
-        "abs_acfg_rds": 0.6283045802713291,
+        "facfg_rds": 0.6283045802713291,
+        "abs_facfg_rds": 0.6283045802713291,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 1
+        "rank_by_abs_facfg_rds": 1
       },
       {
         "feature_id": "S07",
         "feature_name": "centrality",
-        "acfg_rds": 0.5581521430107758,
-        "abs_acfg_rds": 0.5581521430107758,
+        "facfg_rds": 0.5581521430107758,
+        "abs_facfg_rds": 0.5581521430107758,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 2
+        "rank_by_abs_facfg_rds": 2
       },
       {
         "feature_id": "S06",
         "feature_name": "loop_boundary_flag",
-        "acfg_rds": 0.4714950864364626,
-        "abs_acfg_rds": 0.4714950864364626,
+        "facfg_rds": 0.4714950864364626,
+        "abs_facfg_rds": 0.4714950864364626,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 3
+        "rank_by_abs_facfg_rds": 3
       },
       {
         "feature_id": "S02",
         "feature_name": "static_descendant_count",
-        "acfg_rds": 0.2603372423289937,
-        "abs_acfg_rds": 0.2603372423289937,
+        "facfg_rds": 0.2603372423289937,
+        "abs_facfg_rds": 0.2603372423289937,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 4
+        "rank_by_abs_facfg_rds": 4
       }
     ]
   },
-  "top6_abs_acfg_rds": {
-    "selection_rule": "largest abs(acfg_rds)",
+  "top6_abs_facfg_rds": {
+    "selection_rule": "largest abs(facfg_rds)",
     "vec_mask": "0010000000110111",
     "features": [
       "S05",
@@ -359,10 +359,10 @@
         "feature_id": "S05",
         "feature_name": "loop_nesting_depth",
         "group": "structural",
-        "acfg_rds": 0.6283045802713291,
-        "abs_acfg_rds": 0.6283045802713291,
+        "facfg_rds": 0.6283045802713291,
+        "abs_facfg_rds": 0.6283045802713291,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 1,
+        "rank_by_abs_facfg_rds": 1,
         "gini_strength": 0.6888689346180636,
         "rank_by_gini": 6,
         "moran_i_rank_strength": 0.9120814551169827
@@ -371,10 +371,10 @@
         "feature_id": "S07",
         "feature_name": "centrality",
         "group": "structural",
-        "acfg_rds": 0.5581521430107758,
-        "abs_acfg_rds": 0.5581521430107758,
+        "facfg_rds": 0.5581521430107758,
+        "abs_facfg_rds": 0.5581521430107758,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 2,
+        "rank_by_abs_facfg_rds": 2,
         "gini_strength": 0.8829824757323537,
         "rank_by_gini": 4,
         "moran_i_rank_strength": 0.6321214274924758
@@ -383,10 +383,10 @@
         "feature_id": "S06",
         "feature_name": "loop_boundary_flag",
         "group": "structural",
-        "acfg_rds": 0.4714950864364626,
-        "abs_acfg_rds": 0.4714950864364626,
+        "facfg_rds": 0.4714950864364626,
+        "abs_facfg_rds": 0.4714950864364626,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 3,
+        "rank_by_abs_facfg_rds": 3,
         "gini_strength": 0.7876752336448598,
         "rank_by_gini": 5,
         "moran_i_rank_strength": 0.5985907215270478
@@ -395,10 +395,10 @@
         "feature_id": "S02",
         "feature_name": "static_descendant_count",
         "group": "structural",
-        "acfg_rds": 0.2603372423289937,
-        "abs_acfg_rds": 0.2603372423289937,
+        "facfg_rds": 0.2603372423289937,
+        "abs_facfg_rds": 0.2603372423289937,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 4,
+        "rank_by_abs_facfg_rds": 4,
         "gini_strength": 0.3216058078440449,
         "rank_by_gini": 11,
         "moran_i_rank_strength": 0.8094917317389929
@@ -407,10 +407,10 @@
         "feature_id": "S03",
         "feature_name": "static_ancestor_count",
         "group": "structural",
-        "acfg_rds": 0.25337229742288847,
-        "abs_acfg_rds": 0.25337229742288847,
+        "facfg_rds": 0.25337229742288847,
+        "abs_facfg_rds": 0.25337229742288847,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 5,
+        "rank_by_abs_facfg_rds": 5,
         "gini_strength": 0.28786595238227086,
         "rank_by_gini": 12,
         "moran_i_rank_strength": 0.8801745928133361
@@ -419,10 +419,10 @@
         "feature_id": "I02",
         "feature_name": "string_literal_ref_count",
         "group": "instruction",
-        "acfg_rds": 0.13894537766150214,
-        "abs_acfg_rds": 0.13894537766150214,
+        "facfg_rds": 0.13894537766150214,
+        "abs_facfg_rds": 0.13894537766150214,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 6,
+        "rank_by_abs_facfg_rds": 6,
         "gini_strength": 0.9885839032168924,
         "rank_by_gini": 2,
         "moran_i_rank_strength": 0.14054990902579761
@@ -445,10 +445,10 @@
         "feature_id": "I03",
         "feature_name": "const_data_ref_count",
         "group": "instruction",
-        "acfg_rds": 0.05635126818185478,
-        "abs_acfg_rds": 0.05635126818185478,
+        "facfg_rds": 0.05635126818185478,
+        "abs_facfg_rds": 0.05635126818185478,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 11,
+        "rank_by_abs_facfg_rds": 11,
         "gini_strength": 0.9897479821049948,
         "rank_by_gini": 1,
         "moran_i_rank_strength": 0.056934966477028795
@@ -457,10 +457,10 @@
         "feature_id": "I02",
         "feature_name": "string_literal_ref_count",
         "group": "instruction",
-        "acfg_rds": 0.13894537766150214,
-        "abs_acfg_rds": 0.13894537766150214,
+        "facfg_rds": 0.13894537766150214,
+        "abs_facfg_rds": 0.13894537766150214,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 6,
+        "rank_by_abs_facfg_rds": 6,
         "gini_strength": 0.9885839032168924,
         "rank_by_gini": 2,
         "moran_i_rank_strength": 0.14054990902579761
@@ -469,10 +469,10 @@
         "feature_id": "I01",
         "feature_name": "numeric_immediate_count",
         "group": "instruction",
-        "acfg_rds": 0.12832180298403498,
-        "abs_acfg_rds": 0.12832180298403498,
+        "facfg_rds": 0.12832180298403498,
+        "abs_facfg_rds": 0.12832180298403498,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 7,
+        "rank_by_abs_facfg_rds": 7,
         "gini_strength": 0.9863382642579188,
         "rank_by_gini": 3,
         "moran_i_rank_strength": 0.13009918365134007
@@ -481,10 +481,10 @@
         "feature_id": "S07",
         "feature_name": "centrality",
         "group": "structural",
-        "acfg_rds": 0.5581521430107758,
-        "abs_acfg_rds": 0.5581521430107758,
+        "facfg_rds": 0.5581521430107758,
+        "abs_facfg_rds": 0.5581521430107758,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 2,
+        "rank_by_abs_facfg_rds": 2,
         "gini_strength": 0.8829824757323537,
         "rank_by_gini": 4,
         "moran_i_rank_strength": 0.6321214274924758
@@ -493,10 +493,10 @@
         "feature_id": "S06",
         "feature_name": "loop_boundary_flag",
         "group": "structural",
-        "acfg_rds": 0.4714950864364626,
-        "abs_acfg_rds": 0.4714950864364626,
+        "facfg_rds": 0.4714950864364626,
+        "abs_facfg_rds": 0.4714950864364626,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 3,
+        "rank_by_abs_facfg_rds": 3,
         "gini_strength": 0.7876752336448598,
         "rank_by_gini": 5,
         "moran_i_rank_strength": 0.5985907215270478
@@ -505,10 +505,10 @@
         "feature_id": "S05",
         "feature_name": "loop_nesting_depth",
         "group": "structural",
-        "acfg_rds": 0.6283045802713291,
-        "abs_acfg_rds": 0.6283045802713291,
+        "facfg_rds": 0.6283045802713291,
+        "abs_facfg_rds": 0.6283045802713291,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 1,
+        "rank_by_abs_facfg_rds": 1,
         "gini_strength": 0.6888689346180636,
         "rank_by_gini": 6,
         "moran_i_rank_strength": 0.9120814551169827
@@ -534,10 +534,10 @@
         "feature_id": "I06",
         "feature_name": "mem_inst_count",
         "group": "instruction",
-        "acfg_rds": 0.05902843694102926,
-        "abs_acfg_rds": 0.05902843694102926,
+        "facfg_rds": 0.05902843694102926,
+        "abs_facfg_rds": 0.05902843694102926,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 10,
+        "rank_by_abs_facfg_rds": 10,
         "gini_strength": 0.38336729814573567,
         "rank_by_gini": 10,
         "moran_i_rank_strength": 0.15397358414903145
@@ -546,10 +546,10 @@
         "feature_id": "I02",
         "feature_name": "string_literal_ref_count",
         "group": "instruction",
-        "acfg_rds": 0.13894537766150214,
-        "abs_acfg_rds": 0.13894537766150214,
+        "facfg_rds": 0.13894537766150214,
+        "abs_facfg_rds": 0.13894537766150214,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 6,
+        "rank_by_abs_facfg_rds": 6,
         "gini_strength": 0.9885839032168924,
         "rank_by_gini": 2,
         "moran_i_rank_strength": 0.14054990902579761
@@ -558,10 +558,10 @@
         "feature_id": "S00",
         "feature_name": "cfg_in_degree",
         "group": "structural",
-        "acfg_rds": -0.007485664839920446,
-        "abs_acfg_rds": 0.007485664839920446,
+        "facfg_rds": -0.007485664839920446,
+        "abs_facfg_rds": 0.007485664839920446,
         "sign": "negative",
-        "rank_by_abs_acfg_rds": 15,
+        "rank_by_abs_facfg_rds": 15,
         "gini_strength": 0.1867175512119339,
         "rank_by_gini": 13,
         "moran_i_rank_strength": -0.04009084733241727
@@ -570,10 +570,10 @@
         "feature_id": "I00",
         "feature_name": "bb_instruction_count",
         "group": "instruction",
-        "acfg_rds": 0.007106524162789811,
-        "abs_acfg_rds": 0.007106524162789811,
+        "facfg_rds": 0.007106524162789811,
+        "abs_facfg_rds": 0.007106524162789811,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 16,
+        "rank_by_abs_facfg_rds": 16,
         "gini_strength": 0.17250248891668418,
         "rank_by_gini": 15,
         "moran_i_rank_strength": 0.04119664711749257
@@ -582,10 +582,10 @@
         "feature_id": "S03",
         "feature_name": "static_ancestor_count",
         "group": "structural",
-        "acfg_rds": 0.25337229742288847,
-        "abs_acfg_rds": 0.25337229742288847,
+        "facfg_rds": 0.25337229742288847,
+        "abs_facfg_rds": 0.25337229742288847,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 5,
+        "rank_by_abs_facfg_rds": 5,
         "gini_strength": 0.28786595238227086,
         "rank_by_gini": 12,
         "moran_i_rank_strength": 0.8801745928133361
@@ -594,10 +594,10 @@
         "feature_id": "S06",
         "feature_name": "loop_boundary_flag",
         "group": "structural",
-        "acfg_rds": 0.4714950864364626,
-        "abs_acfg_rds": 0.4714950864364626,
+        "facfg_rds": 0.4714950864364626,
+        "abs_facfg_rds": 0.4714950864364626,
         "sign": "positive",
-        "rank_by_abs_acfg_rds": 3,
+        "rank_by_abs_facfg_rds": 3,
         "gini_strength": 0.7876752336448598,
         "rank_by_gini": 5,
         "moran_i_rank_strength": 0.5985907215270478

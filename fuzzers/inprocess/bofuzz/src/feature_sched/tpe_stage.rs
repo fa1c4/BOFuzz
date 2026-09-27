@@ -111,11 +111,11 @@ impl TpeStage {
         if mode == WeightComputeMode::Frontier
             && state
                 .metadata_map()
-                .get::<super::metadata::SancovAcfgMeta>()
+                .get::<super::metadata::SancovFacfgMeta>()
                 .is_none()
         {
             return Err(Error::illegal_state(
-                "frontier weight recompute requires SancovAcfgMeta".to_string(),
+                "frontier weight recompute requires SancovFacfgMeta".to_string(),
             ));
         }
 
@@ -689,7 +689,10 @@ where
                     state.add_metadata(meta);
                     return Ok(());
                 }
-                let last_new = meta.last_new_edges_ms.or(meta.active_start_ms).unwrap_or(now);
+                let last_new = meta
+                    .last_new_edges_ms
+                    .or(meta.active_start_ms)
+                    .unwrap_or(now);
                 if now.saturating_sub(last_new)
                     >= self.opt.params.re_tpe_threshold.as_millis() as u64
                 {

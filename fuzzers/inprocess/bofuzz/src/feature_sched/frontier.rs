@@ -1,7 +1,7 @@
 use libafl::common::HasMetadata;
 use libafl::Error;
 
-use super::metadata::{BitSet, FrontierMeta, SancovAcfgMeta, TpeIterationMeta};
+use super::metadata::{BitSet, FrontierMeta, SancovFacfgMeta, TpeIterationMeta};
 
 pub fn bitset_from_indices(len: usize, indices: &[usize]) -> BitSet {
     let mut out = vec![false; len];
@@ -17,14 +17,14 @@ pub fn bitset_get(bits: &[bool], idx: usize) -> bool {
     bits.get(idx).copied().unwrap_or(false)
 }
 
-pub fn recompute_frontier_sets(covered: &[bool], acfg: &SancovAcfgMeta) -> (BitSet, BitSet) {
-    let n = acfg.n_sancov_sites;
+pub fn recompute_frontier_sets(covered: &[bool], facfg: &SancovFacfgMeta) -> (BitSet, BitSet) {
+    let n = facfg.n_sancov_sites;
     let mut f_prev = vec![false; n];
     let mut f_next = vec![false; n];
 
     for u in 0..n {
         if bitset_get(covered, u) {
-            if acfg
+            if facfg
                 .successors
                 .get(u)
                 .into_iter()
@@ -33,7 +33,7 @@ pub fn recompute_frontier_sets(covered: &[bool], acfg: &SancovAcfgMeta) -> (BitS
             {
                 f_prev[u] = true;
             }
-        } else if acfg
+        } else if facfg
             .predecessors
             .get(u)
             .into_iter()
@@ -51,10 +51,10 @@ pub fn update_frontier_meta<S: HasMetadata>(
     state: &mut S,
     newly_covered: &[usize],
 ) -> Result<bool, Error> {
-    let Some(acfg) = state.metadata_map().get::<SancovAcfgMeta>().cloned() else {
+    let Some(facfg) = state.metadata_map().get::<SancovFacfgMeta>().cloned() else {
         return Ok(false);
     };
-    let n = acfg.n_sancov_sites;
+    let n = facfg.n_sancov_sites;
     let iteration = state
         .metadata_map()
         .get::<TpeIterationMeta>()
@@ -85,7 +85,7 @@ pub fn update_frontier_meta<S: HasMetadata>(
     }
 
     if changed {
-        let (f_prev, f_next) = recompute_frontier_sets(&meta.covered, &acfg);
+        let (f_prev, f_next) = recompute_frontier_sets(&meta.covered, &facfg);
         meta.iteration = iteration;
         meta.f_prev = f_prev;
         meta.f_next = f_next;
@@ -98,9 +98,9 @@ pub fn update_frontier_meta<S: HasMetadata>(
 pub fn local_frontier_nodes(
     newly_covered: &[usize],
     testcase_covered: &[usize],
-    acfg: &SancovAcfgMeta,
+    facfg: &SancovFacfgMeta,
 ) -> Vec<usize> {
-    let n = acfg.n_sancov_sites;
+    let n = facfg.n_sancov_sites;
     let testcase_bits = bitset_from_indices(n, testcase_covered);
     let mut out_bits = vec![false; n];
 
@@ -109,7 +109,7 @@ pub fn local_frontier_nodes(
             continue;
         }
         out_bits[node] = true;
-        if let Some(preds) = acfg.predecessors.get(node) {
+        if let Some(preds) = facfg.predecessors.get(node) {
             for &p in preds {
                 if p < n && bitset_get(&testcase_bits, p) {
                     out_bits[p] = true;

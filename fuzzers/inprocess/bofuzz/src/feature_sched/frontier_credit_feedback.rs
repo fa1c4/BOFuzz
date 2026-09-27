@@ -16,7 +16,7 @@ use super::frontier::{local_frontier_nodes, update_frontier_meta};
 use super::metadata::{
     CoverageDeltaMeta, ExploreCreditEntry, ExploreCreditHistoryMeta, ExploreCreditMeta,
     FeaturesMatrixMeta, RuntimeCreditEntry, RuntimeCreditHistoryMeta, RuntimeCreditMeta,
-    SancovAcfgMeta, SancovIndexesMetadata, TpeIterationMeta, TpePhase,
+    SancovFacfgMeta, SancovIndexesMetadata, TpeIterationMeta, TpePhase,
 };
 use crate::feature_sched::get_active_feature_names;
 
@@ -72,7 +72,7 @@ where
         _observers: &OT,
         testcase: &mut Testcase<I>,
     ) -> Result<(), Error> {
-        let Some(acfg) = state.metadata_map().get::<SancovAcfgMeta>().cloned() else {
+        let Some(facfg) = state.metadata_map().get::<SancovFacfgMeta>().cloned() else {
             return Ok(());
         };
         if state.metadata_map().get::<FeaturesMatrixMeta>().is_none() {
@@ -100,7 +100,7 @@ where
         }
 
         let local_nodes =
-            local_frontier_nodes(&delta.newly_covered_sancov, &testcase_covered, &acfg);
+            local_frontier_nodes(&delta.newly_covered_sancov, &testcase_covered, &facfg);
         let active_names = get_active_feature_names(state);
         if active_names.is_empty() {
             return Ok(());

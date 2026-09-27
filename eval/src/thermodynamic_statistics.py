@@ -105,7 +105,7 @@ def load_matrix() -> tuple[np.ndarray, np.ndarray, list[str]]:
             seen_features.add(label)
             moran_i = float(feature.get("moran_i_rank_strength", 0.0))
             gini = float(feature.get("gini_strength", 0.0))
-            moran_gini[row, col] = float(feature.get("acfg_rds", moran_i * gini))
+            moran_gini[row, col] = float(feature.get("facfg_rds", moran_i * gini))
             gini_only[row, col] = gini
 
         missing_features = sorted(set(FEATURE_LABELS) - seen_features)
@@ -183,7 +183,7 @@ def main() -> None:
     save_heatmap(
         moran_gini,
         "MoranI & Gini Thermodynamic Statistics",
-        "ACFG-RDS",
+        "FACFG-RDS",
         "moranI_gini_thermodynamic",
         signed_cmap,
         TwoSlopeNorm(vmin=-max_abs, vcenter=0.0, vmax=max_abs),

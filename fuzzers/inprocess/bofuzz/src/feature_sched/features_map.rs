@@ -16,6 +16,25 @@ use std::{
 
 pub const EPS: f64 = 1e-6;
 
+pub const CANONICAL_FEATURE_NAMES: [&str; 16] = [
+    "bb_instruction_count",
+    "numeric_immediate_count",
+    "string_literal_ref_count",
+    "const_data_ref_count",
+    "cmp_inst_count",
+    "arith_bitwise_count",
+    "mem_inst_count",
+    "call_count",
+    "cfg_in_degree",
+    "cfg_out_degree",
+    "static_descendant_count",
+    "static_ancestor_count",
+    "entry_depth",
+    "loop_nesting_depth",
+    "loop_boundary_flag",
+    "centrality",
+];
+
 const LEGACY_KEYS: &[&str] = &[
     "imme", "strc", "mem", "arith", "indeg", "offsp", "btw", "depth",
 ];
@@ -101,6 +120,31 @@ pub fn load_and_validate_schema(path: &Path) -> Result<FeatureSchemaFile, String
                     ));
                 }
             }
+        }
+    }
+
+    if schema.features.len() != CANONICAL_FEATURE_NAMES.len() {
+        return Err(format!(
+            "BOFuzz feature schema error: expected 16 canonical features, got {}",
+            schema.features.len()
+        ));
+    }
+    for (index, (feature, expected_name)) in schema
+        .features
+        .iter()
+        .zip(CANONICAL_FEATURE_NAMES.iter())
+        .enumerate()
+    {
+        let expected_id = if index < 8 {
+            format!("I{:02}", index)
+        } else {
+            format!("S{:02}", index - 8)
+        };
+        if feature.id != expected_id || feature.name != *expected_name {
+            return Err(format!(
+                "BOFuzz feature schema error: feature {} must be {}:{}, got {}:{}",
+                index, expected_id, expected_name, feature.id, feature.name
+            ));
         }
     }
 
@@ -382,7 +426,7 @@ fn derive_dir_and_target(p: &Path) -> Option<(PathBuf, String)> {
 }
 
 fn candidate_format_error() -> String {
-    "error: BOFuzz _v_candidates.json format changed.\nexpected weights-only vector length active_dim.\nold [alpha, weights...] format is no longer supported."
+    "error: BOFuzz _v_candidates.json format changed.\nexpected weights-only vector length active_dim; regenerate candidates when moving from a seven-feature mask to the 16-feature default.\nold [alpha, weights...] format is no longer supported."
         .to_string()
 }
 
@@ -719,10 +763,23 @@ pub fn apply_v_to_features<S: HasMetadata>(
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seven_coordinate_candidate_is_rejected_in_full_mode() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("target_v_candidates.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&vec![vec![1.0 / 7.0; 7]]).unwrap(),
+        )
+        .unwrap();
+        let error = load_candidates_from(&path, 16).unwrap_err();
+        assert!(error.contains("length 7 != active_dim 16"));
+        assert!(error.contains("regenerate candidates"));
+    }
 
     fn assert_close(actual: &[f64], expected: &[f64]) {
         assert_eq!(actual.len(), expected.len());

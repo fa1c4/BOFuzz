@@ -10,7 +10,7 @@ from pathlib import Path
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Copy *_features_map*.json and *_sancov_acfg.json from target subdirs into a flat dest dir."
+        description="Copy *_features_map*.json and *_sancov_facfg.json from target subdirs into a flat dest dir."
     )
     parser.add_argument("--src-path", required=True, help="Directory containing per-target subdirectories")
     parser.add_argument("--dest-path", required=True, help="Flat output directory for copied files")
@@ -24,7 +24,7 @@ def main():
         print(f"ERROR: --src-path is not a directory: {src}")
         return 1
 
-    patterns = ["*_features_map.json", "*_sancov_acfg.json"]
+    patterns = ["*_features_map.json", "*_sancov_facfg.json"]
     total_copied = 0
     total_targets = 0
 

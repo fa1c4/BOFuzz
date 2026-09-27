@@ -24,8 +24,8 @@ from matplotlib.patches import Rectangle
 FEATURES = [f"I{i}" for i in range(8)] + [f"S{i}" for i in range(8)]
 DISPLAY_FEATURES = [f"I{i:01d}" for i in range(8)] + [f"S{i:01d}" for i in range(8)]
 
-# Selected Gini-derived guiding core.
-SELECTED_FEATURES = {"I1", "I4", "I5", "I6", "S5", "S6", "S7"}
+# Historical seven-feature Gini ablation; BOFuzz now defaults to all 16 features.
+HISTORICAL_GINI_SELECTED_FEATURES = {"I1", "I4", "I5", "I6", "S5", "S6", "S7"}
 
 TARGET_DISPLAY_NAMES = {
     "bloaty": "bloaty",
@@ -197,7 +197,7 @@ def plot_heatmap(targets, data, out_svg: Path, out_pdf: Path):
 
     # Bold selected feature tick labels.
     for tick_label, feature in zip(ax.get_xticklabels(), FEATURES):
-        if feature in SELECTED_FEATURES:
+        if feature in HISTORICAL_GINI_SELECTED_FEATURES:
             tick_label.set_fontweight("bold")
 
     # Sequential colorbar.
@@ -246,4 +246,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

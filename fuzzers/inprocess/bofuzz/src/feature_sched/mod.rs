@@ -17,7 +17,7 @@ pub use frontier_credit_feedback::FrontierCreditFeedback;
 pub use metadata::{
     CoverageDeltaMeta, CoverageProgressMeta, FeatureSchemaFile, FeatureSpec, FeaturesMapMeta,
     FrontierMeta, RuntimeCreditEntry, RuntimeCreditHistoryMeta, RuntimeCreditMeta,
-    RuntimeDataExportMeta, SancovAcfgMeta, SancovIndexesMetadata, TestcaseFeatureWeightMeta,
+    RuntimeDataExportMeta, SancovFacfgMeta, SancovIndexesMetadata, TestcaseFeatureWeightMeta,
     TpeInitSource, TpeIterationMeta, TpePhase, VecMaskMode, VecMaskRuntimeMeta, WeightComputeMode,
     WeightComputeModeMeta,
 };

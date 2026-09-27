@@ -56,7 +56,7 @@ use libafl_targets::{
 use nix::unistd::dup;
 use serde::Deserialize;
 
-mod feature_sched;
+pub mod feature_sched;
 use crate::feature_sched::{
     features_map::{
         compute_active_features, load_and_align_features_map, load_and_validate_feature_map,
@@ -67,8 +67,8 @@ use crate::feature_sched::{
     runtime_data::maybe_export_runtime_data,
     set_alpha_init, set_explore_time, set_factor_params, set_feat_exists, set_feat_mode,
     set_fuzz_start, set_schema_info, set_tpe_period, validate_committed_vector_dimensions,
-    FactorParams, FeaturesAccountingStage, FeaturesMapMeta, FeaturesMatrixMeta,
-    FrontierCreditFeedback, RuntimeDataExportMeta, SancovAcfgMeta, SancovIndexFeedback,
+    FactorParams, FeatureGlobalsMeta, FeaturesAccountingStage, FeaturesMapMeta, FeaturesMatrixMeta,
+    FrontierCreditFeedback, RuntimeDataExportMeta, SancovFacfgMeta, SancovIndexFeedback,
     TpeIterationMeta, VecMaskMode, VecMaskRuntimeMeta, WeightComputeMode, WeightComputeModeMeta,
 };
 mod custom_monitor;
@@ -96,7 +96,7 @@ struct BofuzzArgs {
     tpe_bw: f64,
     trials_threshold: usize,
     re_tpe_threshold_secs: u64,
-    sancov_acfg_path: Option<PathBuf>,
+    sancov_facfg_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -150,6 +150,48 @@ fn resolve_vec_mask_config(
             explicit_mask: None,
             credit_top_k,
         }),
+    }
+}
+
+fn validate_resume_schema(
+    persisted: &FeatureGlobalsMeta,
+    incoming: &feature_sched::FeatureSchemaFile,
+) -> Result<(), String> {
+    if persisted.schema_version != incoming.schema_version
+        || persisted.schema_features.len() != incoming.features.len()
+        || persisted
+            .schema_features
+            .iter()
+            .zip(&incoming.features)
+            .any(|(old, new)| old.id != new.id || old.name != new.name)
+    {
+        return Err("BOFuzz resume error: ordered feature schema differs from persisted run; use a fresh output directory".to_string());
+    }
+    Ok(())
+}
+
+fn choose_features_path(
+    explicit: Option<PathBuf>,
+    default: Option<PathBuf>,
+    feat_mode: u8,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(path) = explicit {
+        if !path.is_file() {
+            return Err(format!(
+                "BOFuzz feature-map error: explicitly requested map is missing: {}",
+                path.display()
+            ));
+        }
+        return Ok(Some(path));
+    }
+    match default {
+        Some(path) if path.is_file() => Ok(Some(path)),
+        Some(path) if feat_mode != 0 => Err(format!(
+            "BOFuzz feature-map error: default map is missing: {}; provide --features-map or use --feat-mode 0 for cold fuzzing",
+            path.display()
+        )),
+        None if feat_mode != 0 => Err("BOFuzz feature-map error: cannot derive default map path; provide --features-map or use --feat-mode 0 for cold fuzzing".to_string()),
+        _ => Ok(None),
     }
 }
 
@@ -215,6 +257,16 @@ fn initialize_vec_mask_state<S: HasMetadata>(
         }
         return Ok(active_features);
     }
+
+    let persisted_schema = state
+        .metadata_map()
+        .get::<FeatureGlobalsMeta>()
+        .ok_or_else(|| {
+            Error::illegal_state(
+                "BOFuzz resume error: missing persisted feature schema".to_string(),
+            )
+        })?;
+    validate_resume_schema(persisted_schema, schema).map_err(Error::illegal_state)?;
 
     let mut runtime = state
         .metadata_map()
@@ -329,11 +381,18 @@ fn default_schema_path() -> Option<PathBuf> {
     Some(root.join("static_analysis/features_schema.json"))
 }
 
-fn default_sancov_acfg_path_from_current_exe() -> Option<PathBuf> {
+fn default_features_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let exe_dir = exe.parent().unwrap_or_else(|| Path::new("."));
     let stem = exe.file_stem()?.to_string_lossy();
-    Some(exe_dir.join(format!("{}_sancov_acfg.json", stem)))
+    Some(exe_dir.join(format!("{}_features_map.json", stem)))
+}
+
+fn default_sancov_facfg_path_from_current_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent().unwrap_or_else(|| Path::new("."));
+    let stem = exe.file_stem()?.to_string_lossy();
+    Some(exe_dir.join(format!("{}_sancov_facfg.json", stem)))
 }
 
 fn parse_weight_compute_mode(raw: &str) -> Result<WeightComputeMode, String> {
@@ -348,7 +407,7 @@ fn parse_weight_compute_mode(raw: &str) -> Result<WeightComputeMode, String> {
 }
 
 #[derive(Debug, Deserialize)]
-struct SancovAcfgFile {
+struct SancovFacfgFile {
     schema_version: u64,
     kind: String,
     n_sancov_sites: usize,
@@ -356,10 +415,10 @@ struct SancovAcfgFile {
     predecessors: Vec<Vec<usize>>,
 }
 
-fn load_sancov_acfg(path: &Path, sancov_sites: usize) -> Result<SancovAcfgMeta, String> {
+fn parse_sancov_facfg(path: &Path) -> Result<SancovFacfgFile, String> {
     let mut f = File::open(path).map_err(|e| {
         format!(
-            "BOFuzz sancov ACFG error: cannot open {}: {}",
+            "BOFuzz sancov FACFG error: cannot open {}: {}",
             path.display(),
             e
         )
@@ -367,35 +426,46 @@ fn load_sancov_acfg(path: &Path, sancov_sites: usize) -> Result<SancovAcfgMeta, 
     let mut s = String::new();
     f.read_to_string(&mut s).map_err(|e| {
         format!(
-            "BOFuzz sancov ACFG error: cannot read {}: {}",
+            "BOFuzz sancov FACFG error: cannot read {}: {}",
             path.display(),
             e
         )
     })?;
-    let file: SancovAcfgFile = serde_json::from_str(&s).map_err(|e| {
+    let file: SancovFacfgFile = serde_json::from_str(&s).map_err(|e| {
         format!(
-            "BOFuzz sancov ACFG error: invalid JSON in {}: {}",
+            "BOFuzz sancov FACFG error: invalid JSON in {}: {}",
             path.display(),
             e
         )
     })?;
-    if file.schema_version != 1 || file.kind != "bofuzz-sancov-acfg-v1" {
+    if file.kind != "bofuzz-sancov-facfg" {
         return Err(format!(
-            "BOFuzz sancov ACFG error: {} has unsupported schema/kind",
-            path.display()
+            "BOFuzz sancov FACFG error: {} expected kind=bofuzz-sancov-facfg, got {}; rerun the feature extractor",
+            path.display(), file.kind
         ));
     }
+    if file.schema_version != 4 {
+        return Err(format!(
+            "BOFuzz sancov FACFG error: {} expected schema_version=4, got {}; rerun the feature extractor",
+            path.display(), file.schema_version
+        ));
+    }
+    Ok(file)
+}
+
+fn load_sancov_facfg(path: &Path, sancov_sites: usize) -> Result<SancovFacfgMeta, String> {
+    let file = parse_sancov_facfg(path)?;
     if file.n_sancov_sites != sancov_sites {
         return Err(format!(
-            "BOFuzz sancov ACFG error: n_sancov_sites {} != runtime sancov sites {}",
+            "BOFuzz sancov FACFG error: n_sancov_sites {} != runtime sancov sites {}",
             file.n_sancov_sites, sancov_sites
         ));
     }
     if file.successors.len() != file.n_sancov_sites {
-        return Err("BOFuzz sancov ACFG error: successors length mismatch".to_string());
+        return Err("BOFuzz sancov FACFG error: successors length mismatch".to_string());
     }
     if file.predecessors.len() != file.n_sancov_sites {
-        return Err("BOFuzz sancov ACFG error: predecessors length mismatch".to_string());
+        return Err("BOFuzz sancov FACFG error: predecessors length mismatch".to_string());
     }
     for (kind, lists) in [
         ("successors", &file.successors),
@@ -405,14 +475,14 @@ fn load_sancov_acfg(path: &Path, sancov_sites: usize) -> Result<SancovAcfgMeta, 
             for &node in xs {
                 if node >= file.n_sancov_sites {
                     return Err(format!(
-                        "BOFuzz sancov ACFG error: {}[{}] contains out-of-range node {}",
+                        "BOFuzz sancov FACFG error: {}[{}] contains out-of-range node {}",
                         kind, i, node
                     ));
                 }
             }
         }
     }
-    Ok(SancovAcfgMeta {
+    Ok(SancovFacfgMeta {
         iteration: 0,
         n_sancov_sites: file.n_sancov_sites,
         successors: file.successors,
@@ -575,9 +645,9 @@ pub extern "C" fn libafl_main() {
                 .help("LockedBest no-new-edge interval before inverse re-TPE")
         )
         .arg(
-            Arg::new("sancov-acfg")
-                .long("sancov-acfg")
-                .help("Path to {target}_sancov_acfg.json")
+            Arg::new("sancov-facfg")
+                .long("sancov-facfg")
+                .help("Path to {target}_sancov_facfg.json")
         )
         .arg(Arg::new("remaining"))
         .try_get_matches()
@@ -728,8 +798,51 @@ pub extern "C" fn libafl_main() {
         tpe_bw: *res.get_one::<f64>("tpe-bw").unwrap(),
         trials_threshold: *res.get_one::<usize>("trials-threshold").unwrap(),
         re_tpe_threshold_secs: *res.get_one::<u64>("re-tpe-threshold-secs").unwrap(),
-        sancov_acfg_path: res.get_one::<String>("sancov-acfg").map(PathBuf::from),
+        sancov_facfg_path: res.get_one::<String>("sancov-facfg").map(PathBuf::from),
     };
+
+    // Check required artifact paths before the restarting event manager starts.
+    let features_path = match choose_features_path(
+        cli_features_path,
+        default_features_path(),
+        bofuzz_args.feat_mode,
+    ) {
+        Ok(path) => path,
+        Err(message) => {
+            eprintln!("{message}");
+            process::exit(1);
+        }
+    };
+    if features_path.is_some()
+        && bofuzz_args.feat_mode != 0
+        && bofuzz_args.weight_compute_mode == WeightComputeMode::Frontier
+    {
+        let facfg_path = bofuzz_args
+            .sancov_facfg_path
+            .clone()
+            .or_else(default_sancov_facfg_path_from_current_exe);
+        match facfg_path {
+            Some(path) if path.is_file() => {
+                if let Err(message) = parse_sancov_facfg(&path) {
+                    eprintln!("{message}");
+                    process::exit(1);
+                }
+            }
+            Some(path) => {
+                eprintln!(
+                    "BOFuzz sancov FACFG error: required file is missing: {}; rerun the feature extractor to generate it",
+                    path.display()
+                );
+                process::exit(1);
+            }
+            None => {
+                eprintln!(
+                    "BOFuzz sancov FACFG error: cannot derive default path; provide --sancov-facfg"
+                );
+                process::exit(1);
+            }
+        }
+    }
 
     fuzz(
         out_dir,
@@ -738,7 +851,7 @@ pub extern "C" fn libafl_main() {
         tokens,
         &logfile,
         timeout,
-        cli_features_path,
+        features_path,
         bofuzz_args,
         schema,
         vec_mask_config,
@@ -815,6 +928,75 @@ mod tests {
         assert_eq!(config.mode, VecMaskMode::Full);
         assert!(config.explicit_mask.is_none());
     }
+
+    #[test]
+    fn missing_feature_map_requires_explicit_cold_mode() {
+        let path = PathBuf::from("/nonexistent/bofuzz/target_features_map.json");
+        assert!(choose_features_path(Some(path.clone()), None, 0).is_err());
+        assert!(choose_features_path(None, Some(path.clone()), 1).is_err());
+        assert!(choose_features_path(None, Some(path), 0).unwrap().is_none());
+    }
+
+    #[test]
+    fn resume_rejects_changed_ordered_schema() {
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../static_analysis/features_schema.json"
+        ));
+        let mut schema = load_and_validate_schema(path).unwrap();
+        let mut saved = FeatureGlobalsMeta {
+            schema_version: schema.schema_version,
+            schema_features: schema.features.clone(),
+            ..Default::default()
+        };
+        validate_resume_schema(&saved, &schema).unwrap();
+        schema.features.swap(0, 1);
+        assert!(validate_resume_schema(&saved, &schema).is_err());
+        schema.features.swap(0, 1);
+        saved.schema_features[0].name = "changed_name".to_string();
+        assert!(validate_resume_schema(&saved, &schema).is_err());
+    }
+
+    #[test]
+    fn sancov_facfg_loader_checks_kind_version_and_site_count() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("target_sancov_facfg.json");
+        let mut graph = serde_json::json!({
+            "schema_version": 4,
+            "kind": "bofuzz-sancov-facfg",
+            "n_sancov_sites": 2,
+            "successors": [[1], []],
+            "predecessors": [[], [0]],
+        });
+        fs::write(&path, serde_json::to_vec(&graph).unwrap()).unwrap();
+        let meta = load_sancov_facfg(&path, 2).unwrap();
+        assert_eq!(meta.successors, vec![vec![1], vec![]]);
+
+        graph["kind"] = serde_json::json!("wrong-graph");
+        fs::write(&path, serde_json::to_vec(&graph).unwrap()).unwrap();
+        assert!(load_sancov_facfg(&path, 2)
+            .unwrap_err()
+            .contains("expected kind=bofuzz-sancov-facfg"));
+
+        graph["kind"] = serde_json::json!("bofuzz-sancov-facfg");
+        graph["schema_version"] = serde_json::json!(2);
+        fs::write(&path, serde_json::to_vec(&graph).unwrap()).unwrap();
+        assert!(load_sancov_facfg(&path, 2)
+            .unwrap_err()
+            .contains("expected schema_version=4"));
+
+        graph.as_object_mut().unwrap().remove("schema_version");
+        fs::write(&path, serde_json::to_vec(&graph).unwrap()).unwrap();
+        assert!(load_sancov_facfg(&path, 2)
+            .unwrap_err()
+            .contains("schema_version"));
+
+        graph["schema_version"] = serde_json::json!(4);
+        fs::write(&path, serde_json::to_vec(&graph).unwrap()).unwrap();
+        assert!(load_sancov_facfg(&path, 3)
+            .unwrap_err()
+            .contains("runtime sancov sites"));
+    }
 }
 
 fn run_testcases(filenames: &[&str]) {
@@ -850,7 +1032,7 @@ fn fuzz(
     tokenfile: Option<PathBuf>,
     logfile: &PathBuf,
     timeout: Duration,
-    cli_features_path: Option<PathBuf>,
+    chosen_path: Option<PathBuf>,
     bofuzz_args: BofuzzArgs,
     schema: feature_sched::FeatureSchemaFile,
     vec_mask_config: VecMaskConfig,
@@ -983,21 +1165,6 @@ fn fuzz(
         bofuzz_args.factor_params.use_tanh
     );
 
-    // 3. Default features path: same directory as binary, named {target}_features_map.json
-    fn default_features_path() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        let exe_dir = exe.parent().unwrap_or_else(|| Path::new("."));
-        let stem = exe.file_stem()?.to_string_lossy();
-        Some(exe_dir.join(format!("{}_features_map.json", stem)))
-    }
-
-    let chosen_path = if let Some(p) = cli_features_path {
-        Some(p)
-    } else {
-        default_features_path()
-    };
-    let chosen_path = chosen_path.and_then(|p| if p.exists() { Some(p) } else { None });
-
     // 4. Validate feature map against schema if present
     let mut pending_feats: Option<Vec<f64>> = None;
     let mut pending_matrix: Option<std::collections::HashMap<String, Vec<f64>>> = None;
@@ -1114,18 +1281,18 @@ fn fuzz(
         && bofuzz_args.feat_mode != 0
         && bofuzz_args.weight_compute_mode == WeightComputeMode::Frontier
     {
-        let acfg_path = bofuzz_args
-            .sancov_acfg_path
+        let facfg_path = bofuzz_args
+            .sancov_facfg_path
             .clone()
-            .or_else(default_sancov_acfg_path_from_current_exe)
+            .or_else(default_sancov_facfg_path_from_current_exe)
             .ok_or_else(|| {
                 Error::illegal_argument(
-                    "BOFuzz sancov ACFG error: cannot derive default path".to_string(),
+                    "BOFuzz sancov FACFG error: cannot derive default path".to_string(),
                 )
             })?;
-        match load_sancov_acfg(&acfg_path, sancov_sites) {
+        match load_sancov_facfg(&facfg_path, sancov_sites) {
             Ok(meta) => {
-                eprintln!("[BOFuzz] using sancov ACFG: {}", acfg_path.display());
+                eprintln!("[BOFuzz] using sancov FACFG: {}", facfg_path.display());
                 state.add_metadata(meta);
             }
             Err(e) => {

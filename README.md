@@ -73,7 +73,7 @@ The feature map (`{target}_features_map.json`) must be a JSON dictionary keyed b
 Each feature array must have length equal to `sancov_sites`. Legacy 8-key maps are **not** supported.
 
 **Failure behavior:**
-- If no feature map is configured or found: falls back to cold fuzzing.
+- If the feature map is missing: startup fails. Use `--feat-mode 0` to request cold fuzzing without a map.
 - If a feature map is present but invalid (wrong format, wrong keys, bad values, length mismatch): **fails fast** with a clear error.
 
 ## `--vec-mask`
@@ -88,7 +88,7 @@ Controls the feature coordinate space, aligned to `features_schema.json` order.
 --vec-mask auto-credit --credit-top-k 8
 ```
 
-Mask length must equal `features_schema.json.features.len()`. All-zero masks are fatal. Explicit masks are immutable for the full run, and inactive dimensions are omitted from Explore credits, runtime credits, and TPE vectors.
+Omit `--vec-mask` for the 16-feature default (`1111111111111111`). The runtime requires the canonical version-4 schema with all 16 features in order. Mask length must equal `features_schema.json.features.len()`. All-zero masks are fatal. Explicit masks are immutable for the full run, and inactive dimensions are omitted from Explore credits, runtime credits, and TPE vectors.
 
 Auto-credit explores with the full schema, selects at most `--credit-top-k` strictly positive frontier-credit features before the first TPE vector, and freezes that selected mask. If fewer than `k` features have positive credit, only those positive features are selected. If all credits are zero, BOFuzz falls back to full schema with an equal-simplex initialization.
 
@@ -102,7 +102,8 @@ No alpha entries and no placeholder zeros for disabled dimensions. Credit-based 
 `{target}_v_candidates.json` must contain weights-only vectors of length `active_dim`:
 ```json
 [
-  [0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125]
+  [0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625,
+   0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625]
 ]
 ```
 For full-schema and explicit-mask modes, a valid candidate file keeps priority over Explore-credit initialization. For auto-credit mode, candidate files are always ignored and are not parsed or validated. If an explicit `--vec-mask` changes, candidate files must be regenerated.
@@ -121,7 +122,7 @@ BOFuzz writes `<output_root>/runtime_data.json` atomically. It records mask poli
 
 ```shell
 ./your_target_fuzzer \
-  --features-schema BOFuzz/static_analysis/features_schema.json \
+  --features-schema ./static_analysis/features_schema.json \
   --features-map ./your_target_features_map.json \
   --feat-mode 1 \
   --explore-time-secs 43200 \
@@ -140,13 +141,14 @@ chmod +x zlib_uncompress_demo.sh
 
 The demo rebuilds the latest BOFuzz engine, clones zlib, compiles the fuzzer,
 runs `static_analysis/features_extractor.py` with IDA/IDALIB from
-`IDA_DIR` (default `~/ida-pro-9.3`), then fuzzes with `--vec-mask auto-credit`,
+`IDA_DIR` (default `~/ida-pro-9.3`), then fuzzes with all 16 features,
 10 minutes of Explore, and a 5-minute TPE period.
 
 ## Static Feature Extraction
 
-`static_analysis/features_extractor.py` builds the target-only ACFG, computes
-ACFG-RDS feature statistics, partitions the ACFG into directed-successor
+`static_analysis/features_extractor.py` builds the target-only FACFG
+(feature-annotated control-flow graph), computes
+FACFG-RDS feature statistics, partitions the FACFG into directed-successor
 Voronoi regions around sancov sites, and emits the sancov-aligned runtime
 feature map.
 
@@ -239,22 +241,49 @@ binary's directory:
 | File | Purpose |
 |---|---|
 | `<base>_features_map.json` | **Runtime input.** 16-key map; each value is an array of length `sancov_sites` (directed-successor Voronoi weighted-mean of normalized features, γ=0.5) |
+| `<base>_sancov_facfg.json` | **Runtime input for default frontier mode.** Sancov-site successor and predecessor indexes; a projection paired with the feature map by site index |
 | `<base>_features_map_<name>.json` | Per-feature copy of the above (one file per `name` in `ATTR_NAMES`) |
 | `<base>_features_map_default.json` | Per-sancov `directional_weight` over the aggregated 16-D vector |
 | `<base>_features_map.debug.json` | Per-sancov debug record with seed-node, Voronoi region size, aggregated norm vector |
-| `<base>_acfg.json` | Full target-only ACFG: stable node indexes, raw/norm attrs, directed edges |
-| `<base>_acfg_voronoi.json` | Per-region listing: seed PC, seed node, region nodes, max/mean distance, unassigned counts |
-| `<base>_statistics.json` | Per-feature ACFG-RDS = MoranI(rank(z)) · Gini(z); ranking by `abs(acfg_rds)` and `gini_strength`; three ablation selection views (`top6_abs_acfg_rds`, `top6_gini`, `random6`) plus legacy `top4`; runtime aggregation metadata |
-| `<base>_acfg_rds_top4_vec_mask.txt` | 16-char `0/1` mask of the four top-clustered features (largest `abs(acfg_rds)`) |
-| `<base>_top6_abs_acfg_rds_vec_mask.txt` | 16-char mask: top 6 by `abs(acfg_rds)` (ACFG-RDS ablation baseline) |
+| `<base>_facfg.json` | Full target-only FACFG: stable node indexes, raw/norm attrs, directed edges |
+| `<base>_facfg_voronoi.json` | Per-region listing: seed PC, seed node, region nodes, max/mean distance, unassigned counts |
+| `<base>_statistics.json` | Per-feature FACFG-RDS = MoranI(rank(z)) · Gini(z); ranking by `abs(facfg_rds)` and `gini_strength`; three ablation selection views (`top6_abs_facfg_rds`, `top6_gini`, `random6`) plus legacy `top4`; runtime aggregation metadata |
+| `<base>_facfg_rds_top4_vec_mask.txt` | 16-char `0/1` mask of the four top-clustered features (largest `abs(facfg_rds)`) |
+| `<base>_top6_abs_facfg_rds_vec_mask.txt` | 16-char mask: top 6 by `abs(facfg_rds)` (FACFG-RDS ablation baseline) |
 | `<base>_top6_gini_vec_mask.txt` | 16-char mask: top 6 by `gini_strength` only (Gini-only ablation view) |
 | `<base>_random6_vec_mask.txt` | 16-char mask: deterministic uniform random 6 from all schema features (seeded by `--random-feature-seed`, default `0xfa1c4`) |
-| `<base>_acfg_feature_ranking.txt` | Human-readable per-feature ranking table with both `rank_abs` and `rank_gini` columns |
+| `<base>_facfg_feature_ranking.txt` | Human-readable per-feature ranking table with both `rank_abs` and `rank_gini` columns |
 | `<base>_features_schema.json` | Target-side schema with execution metadata |
 | `features_schema.json` | Canonical runtime schema (same content as `static_analysis/features_schema.json`) |
 
-The runtime fuzzer only needs `<base>_features_map.json` + `features_schema.json`;
-the rest support feature-ranking analysis and reproducibility.
+BOFuzz JSON uses a stable `kind` (or `format` for the manifest) and a numeric
+`schema_version` for compatibility. All current BOFuzz JSON contracts use
+`schema_version: 4`, including FACFG outputs, feature schemas, normalization
+metadata, and the manifest. Readers check the version with the corresponding
+`kind` or `format`.
+
+The default frontier-weight runtime needs `<base>_features_map.json`,
+`<base>_sancov_facfg.json`, and `features_schema.json` (the first two must match
+the exact instrumented target binary). The other outputs support feature-ranking
+analysis and reproducibility. Start a fresh output directory when moving a
+persisted run to FACFG metadata.
+
+Validate a packaged benchmark artifact and write its SHA-256 manifest with:
+
+```shell
+python3 scripts/validate_bofuzz_artifact.py --artifact-dir benchs \
+    --manifest-out benchs/bofuzz_full16_manifest.json
+python3 scripts/validate_bofuzz_artifact.py --artifact-dir benchs \
+    --verify-manifest benchs/bofuzz_full16_manifest.json
+```
+
+The validator checks the canonical schema, every target binary, its 16-key map,
+the sancov FACFG, and any candidate vectors. It checks dimensions and file hashes;
+matching dimensions alone cannot prove a map's sancov indexes came from the
+same binary. Regenerate the map and FACFG whenever you relink a target.
+A seven-feature run remains available
+through an explicit `--vec-mask`; start it in a fresh output directory with
+seven-coordinate candidates. Existing seven-feature state cannot resume in full mode.
 
 ### Key extractor flags
 
@@ -265,20 +294,20 @@ the rest support feature-ranking analysis and reproducibility.
 | `--input-file` | required for `--idapro` | Path to the target binary |
 | `--output-dir` | `dirname(--input-file)` | Where to write artifacts |
 | `--feature-mode` | `both` | `both` / `semantic` / `graph` — which feature groups to keep before normalization |
-| `--acfg-edge-mode` | `directed` | Moran's I adjacency: `directed` (w_uv=1, w_vu=0) or `undirected` (symmetrized) |
-| `--acfg-stats-eps` | `1e-8` | Near-zero strength threshold for `z = |x|` |
-| `--acfg-stats-signal` | `norm` | Statistics signal source: `norm` (z-scored) or `raw` |
+| `--facfg-edge-mode` | `directed` | Moran's I adjacency: `directed` (w_uv=1, w_vu=0) or `undirected` (symmetrized) |
+| `--facfg-stats-eps` | `1e-8` | Near-zero strength threshold for `z = |x|` |
+| `--facfg-stats-signal` | `norm` | Statistics signal source: `norm` (z-scored) or `raw` |
 | `--random-feature-seed` | `0xfa1c4` | Base seed for the deterministic `random6` feature baseline; accepts decimal or `0x`-prefixed hex |
 | `--sancov-agg-mode` | `voronoi-weighted-mean` | Runtime aggregation; `none` falls back to direct seed values (ablation only) |
 | `--sancov-voronoi-distance` | `directed-successor` | Graph distance for Voronoi assignment |
 | `--sancov-voronoi-gamma` | `0.5` | Distance decay γ for weighted mean |
-| `--no-acfg-stats` | off | Skip `<base>_statistics.json` and top-k masks |
-| `--self-test-acfg-stats` | off | Run pure-Python self-tests for MoranI / Gini / Voronoi and exit (no IDA required) |
+| `--no-facfg-stats` | off | Skip `<base>_statistics.json` and top-k masks |
+| `--self-test-facfg-stats` | off | Run pure-Python self-tests for MoranI / Gini / Voronoi and exit (no IDA required) |
 
 ### Sanity check without IDA
 
 ```shell
-python3 static_analysis/features_extractor.py --self-test-acfg-stats
+python3 static_analysis/features_extractor.py --self-test-facfg-stats
 ```
 
 Validates Gini / Moran's I sign on directed clustered vs. alternating chains,
@@ -293,6 +322,7 @@ Exits 0 on success.
 |---|---|---|
 | `--features-schema` | auto-detected | Path to `features_schema.json` |
 | `--features-map` | `{exe}_features_map.json` | Path to feature map |
+| `--sancov-facfg` | `{exe}_sancov_facfg.json` | Path to sancov FACFG for frontier weights |
 | `--vec-mask` | all enabled | Feature mask (bitstring, bracketed, comma-separated) or `auto-credit` |
 | `--feat-mode` | `1` | 0=off, 1=weight scheduling, 2=power scheduling, 3=both |
 | `--explore-time-secs` | `43200` | Cold start explore time in **seconds** |
@@ -311,6 +341,6 @@ Exits 0 on success.
 - `--vec-mask` length mismatch → fatal
 - All-zero mask → fatal
 - Feature map present but invalid → fatal
-- Feature map missing → cold fuzzing fallback
+- Feature map missing → fatal unless `--feat-mode 0` explicitly requests cold fuzzing
 - Candidate file present but wrong format → fatal in full/explicit modes; ignored in auto-credit mode
 - Prior-order index out of range or duplicate → fatal

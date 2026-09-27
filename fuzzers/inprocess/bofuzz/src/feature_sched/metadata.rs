@@ -36,7 +36,7 @@ pub struct FeaturesMatrixMeta {
 }
 
 #[derive(Serialize, Deserialize, SerdeAny, Clone, Debug)]
-pub struct SancovAcfgMeta {
+pub struct SancovFacfgMeta {
     pub iteration: u64,
     pub n_sancov_sites: usize,
     pub successors: Vec<Vec<usize>>,
@@ -283,7 +283,7 @@ impl Default for FeatureGlobalsMeta {
             current_v: Vec::new(),
             v_candidates: Vec::new(),
             fuzz_start_epoch_ms: 0,
-            schema_version: 0,
+            schema_version: 4,
             schema_features: Vec::new(),
             vec_mask: Vec::new(),
             active_features: Vec::new(),

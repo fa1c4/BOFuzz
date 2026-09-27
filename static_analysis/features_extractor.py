@@ -238,7 +238,7 @@ def finite_or_zero(x):
     """Coerce ``x`` to a finite float, returning 0.0 on failure.
 
     Accepts ints/floats/strings; non-finite (NaN/inf) values become 0.0.
-    Used pervasively by the ACFG statistics / Voronoi aggregation pipeline.
+    Used pervasively by the FACFG statistics / Voronoi aggregation pipeline.
     """
     try:
         v = float(x)
@@ -703,7 +703,8 @@ class BBCache(object):
 # ======================= NORMALIZATION =======================
 def normalization_metadata():
     return {
-        "default": "nonnegative_log1p_minmax_v1",
+        "schema_version": FEATURE_SCHEMA_VERSION,
+        "default": "nonnegative_log1p_minmax",
         "range": "[0, 1]",
         "eps": NORMALIZATION_EPS,
         "binary_features": sorted(RAW_BINARY_FEATURES),
@@ -1370,13 +1371,13 @@ def count_reachable_edges(CFG, func_of_bb, target_funcs):
 
     return int(total_edges)
 
-# ======================= ACFG CONSTRUCTION HELPERS =======================
+# ======================= FACFG CONSTRUCTION HELPERS =======================
 # All helpers below operate on plain Python data (CFG dicts, ``blocks``
 # mapping ``ea -> BBlock``, schema feature specs). They contain no IDA
-# dependency so they can be exercised by ``--self-test-acfg-stats``.
+# dependency so they can be exercised by ``--self-test-facfg-stats``.
 
-def build_acfg_index(blocks):
-    """Assign deterministic stable ACFG node indexes.
+def build_facfg_index(blocks):
+    """Assign deterministic stable FACFG node indexes.
 
     Sorted by basic-block start address so indexes are reproducible
     across runs and binaries.
@@ -1389,8 +1390,8 @@ def build_acfg_index(blocks):
     return node_order, node_index
 
 
-def build_acfg_adjacency(cfg, node_index, edge_mode="directed"):
-    """Build the ACFG adjacency used by Moran's I.
+def build_facfg_adjacency(cfg, node_index, edge_mode="directed"):
+    """Build the FACFG adjacency used by Moran's I.
 
     For CFG edge ``u -> v`` (both endpoints in ``node_index``):
 
@@ -1437,8 +1438,8 @@ def build_voronoi_adjacency(cfg, node_index):
 
 
 # ======================= STATISTICS HELPERS =======================
-def get_acfg_feature_signal(blocks, node_order, feature_name, signal_source="norm"):
-    """Return the per-node feature signal list in ACFG node order."""
+def get_facfg_feature_signal(blocks, node_order, feature_name, signal_source="norm"):
+    """Return the per-node feature signal list in FACFG node order."""
     values = []
     for ea in node_order:
         block = blocks[ea]
@@ -1535,14 +1536,14 @@ def gini_coefficient(values):
     return finite_or_zero(g)
 
 
-def compute_acfg_feature_statistics(blocks, schema_features, node_order, adj,
+def compute_facfg_feature_statistics(blocks, schema_features, node_order, adj,
                                      signal_source="norm", eps=1e-8,
                                      edge_mode="directed"):
-    """Per-feature MoranI(rank(z)) / Gini(z) / signed ACFG-RDS.
+    """Per-feature MoranI(rank(z)) / Gini(z) / signed FACFG-RDS.
 
     Returns ``(stats, ranked)`` where ``stats`` follows schema order and
-    ``ranked`` sorts ``stats`` by ``abs(acfg_rds)`` descending and adds
-    ``rank_by_abs_acfg_rds``.
+    ``ranked`` sorts ``stats`` by ``abs(facfg_rds)`` descending and adds
+    ``rank_by_abs_facfg_rds``.
     """
     n_nodes = len(node_order)
     n_edges = sum(len(vs) for vs in adj.values())
@@ -1553,7 +1554,7 @@ def compute_acfg_feature_statistics(blocks, schema_features, node_order, adj,
         feature_name = spec["name"]
         group = spec.get("group")
 
-        x = get_acfg_feature_signal(blocks, node_order, feature_name, signal_source)
+        x = get_facfg_feature_signal(blocks, node_order, feature_name, signal_source)
         z = to_strength_signal(x, eps)
         r = average_ranks(z)
 
@@ -1582,33 +1583,33 @@ def compute_acfg_feature_statistics(blocks, schema_features, node_order, adj,
             "active_rate": finite_or_zero(active_rate),
             "moran_i_rank_strength": finite_or_zero(mi),
             "gini_strength": finite_or_zero(g),
-            "acfg_rds": rds,
-            "abs_acfg_rds": finite_or_zero(abs(rds)),
+            "facfg_rds": rds,
+            "abs_facfg_rds": finite_or_zero(abs(rds)),
             "sign": sign,
         })
 
-    # Rank by abs(acfg_rds) descending; tie-break uses schema order so
+    # Rank by abs(facfg_rds) descending; tie-break uses schema order so
     # the resulting order is fully deterministic (plan decision 4).
-    ranked = rank_acfg_stats_by_abs(stats, schema_features)
+    ranked = rank_facfg_stats_by_abs(stats, schema_features)
     # Also annotate every row with ``rank_by_gini`` so the Gini-only
     # selection view does not have to recompute it later. Rows are shared
     # dicts, so this propagates to ``stats``, ``ranked`` and any other
     # downstream view by mutation.
-    rank_acfg_stats_by_gini(stats, schema_features)
+    rank_facfg_stats_by_gini(stats, schema_features)
     return stats, ranked
 
 
-def rank_acfg_stats_by_abs(stats, schema_features):
-    """Sort ``stats`` by ``abs_acfg_rds`` descending with schema tie-break.
+def rank_facfg_stats_by_abs(stats, schema_features):
+    """Sort ``stats`` by ``abs_facfg_rds`` descending with schema tie-break.
 
-    Plan decision 4: when two rows have identical ``abs_acfg_rds``, the
+    Plan decision 4: when two rows have identical ``abs_facfg_rds``, the
     one whose ``feature_id`` appears earlier in ``schema_features`` wins.
     Rows whose ``feature_id`` is not in the schema sort after every
     schema feature, preserving their relative order.
 
-    The function annotates each row in place with ``rank_by_abs_acfg_rds``
+    The function annotates each row in place with ``rank_by_abs_facfg_rds``
     (1-based) and returns a new list referencing the same dicts in ranked
-    order. Negative ``acfg_rds`` rows are not filtered: ranking depends
+    order. Negative ``facfg_rds`` rows are not filtered: ranking depends
     only on magnitude, never on sign.
     """
     schema_index = {
@@ -1617,12 +1618,12 @@ def rank_acfg_stats_by_abs(stats, schema_features):
     ranked = sorted(
         stats,
         key=lambda row: (
-            -row["abs_acfg_rds"],
+            -row["abs_facfg_rds"],
             schema_index.get(row["feature_id"], 10**9),
         ),
     )
     for idx, row in enumerate(ranked, start=1):
-        row["rank_by_abs_acfg_rds"] = idx
+        row["rank_by_abs_facfg_rds"] = idx
     return ranked
 
 
@@ -1637,7 +1638,7 @@ def vec_mask_from_feature_ids(schema_features, selected_feature_ids):
 # statistics JSON for ablation experiments (plan
 # ``bofuzz_features_selection_ablation_plan.md``):
 #
-#   top6_abs_acfg_rds  -> six features with largest ``abs(acfg_rds)``
+#   top6_abs_facfg_rds  -> six features with largest ``abs(facfg_rds)``
 #   top6_gini          -> six features with largest ``gini_strength``
 #   random6            -> six features sampled uniformly without replacement
 #                         from all schema features, deterministically seeded
@@ -1654,13 +1655,13 @@ def build_schema_index(schema_features):
     return {spec["id"]: idx for idx, spec in enumerate(schema_features)}
 
 
-def rank_acfg_stats_by_gini(stats, schema_features):
+def rank_facfg_stats_by_gini(stats, schema_features):
     """Sort ``stats`` by ``gini_strength`` descending with schema tie-break.
 
-    Mirrors ``rank_acfg_stats_by_abs`` but ranks by Gini concentration alone.
+    Mirrors ``rank_facfg_stats_by_abs`` but ranks by Gini concentration alone.
     Annotates each row in place with ``rank_by_gini`` (1-based) and returns
     a new list referencing the same dicts in Gini-ranked order. No filtering
-    is applied: sign, feature group, and zero ``acfg_rds`` are all ignored.
+    is applied: sign, feature group, and zero ``facfg_rds`` are all ignored.
     """
     schema_index = build_schema_index(schema_features)
     ranked = sorted(
@@ -1714,7 +1715,7 @@ def make_feature_selection_payload(selection_rule, rows, schema_features):
 
     Each entry in ``feature_details`` mirrors the corresponding row from
     ``statistics["features"]`` and exposes the metrics needed for downstream
-    interpretation: signed ``acfg_rds``, ``abs_acfg_rds``, ``sign``, both
+    interpretation: signed ``facfg_rds``, ``abs_facfg_rds``, ``sign``, both
     rank annotations and ``moran_i_rank_strength``.
     """
     feature_ids = [row["feature_id"] for row in rows]
@@ -1727,10 +1728,10 @@ def make_feature_selection_payload(selection_rule, rows, schema_features):
                 "feature_id": row["feature_id"],
                 "feature_name": row.get("feature_name"),
                 "group": row.get("group"),
-                "acfg_rds": row.get("acfg_rds"),
-                "abs_acfg_rds": row.get("abs_acfg_rds"),
+                "facfg_rds": row.get("facfg_rds"),
+                "abs_facfg_rds": row.get("abs_facfg_rds"),
                 "sign": row.get("sign"),
-                "rank_by_abs_acfg_rds": row.get("rank_by_abs_acfg_rds"),
+                "rank_by_abs_facfg_rds": row.get("rank_by_abs_facfg_rds"),
                 "gini_strength": row.get("gini_strength"),
                 "rank_by_gini": row.get("rank_by_gini"),
                 "moran_i_rank_strength": row.get("moran_i_rank_strength"),
@@ -1745,13 +1746,13 @@ def _selection_overlap_count(a, b):
     return len(set(a) & set(b))
 
 
-# ======================= ACFG VORONOI HELPERS =======================
+# ======================= FACFG VORONOI HELPERS =======================
 def build_sancov_seed_nodes(pcs, bb_cache, blocks, node_index):
-    """Map sancov PCs to ACFG seed nodes.
+    """Map sancov PCs to FACFG seed nodes.
 
     Returns a list of seed records, one per sancov index, with
     ``node_index = None`` when the PC's containing basic block is not
-    a target-only ACFG block (or no block was found at all).
+    a target-only FACFG block (or no block was found at all).
     """
     seeds = []
     for sancov_index, pc in enumerate(pcs):
@@ -1785,7 +1786,7 @@ def build_sancov_seed_nodes(pcs, bb_cache, blocks, node_index):
 
 
 def validate_unique_sancov_seed_nodes(seeds):
-    """Fail fast if two sancov sites map to the same ACFG node.
+    """Fail fast if two sancov sites map to the same FACFG node.
 
     Plan decision 12: duplicate sancov seeds are an instrumentation
     error and must not be silently merged.
@@ -1802,7 +1803,7 @@ def validate_unique_sancov_seed_nodes(seeds):
         return
 
     lines = [
-        "BOFuzz ACFG Voronoi error: duplicate sancov seeds map to the same ACFG block.",
+        "BOFuzz FACFG Voronoi error: duplicate sancov seeds map to the same FACFG block.",
     ]
     for node, ss in sorted(duplicates.items()):
         bb_start = ss[0].get("bb_start")
@@ -1820,7 +1821,7 @@ def validate_unique_sancov_seed_nodes(seeds):
     raise RuntimeError("\n".join(lines))
 
 
-def build_acfg_voronoi_regions(node_count, seeds, voronoi_adj):
+def build_facfg_voronoi_regions(node_count, seeds, voronoi_adj):
     """Multi-source directed-successor Voronoi partition.
 
     Tie-break: smaller sancov_index claims the node. Done by processing
@@ -1955,11 +1956,11 @@ def build_voronoi_runtime_feature_arrays(blocks, node_order, schema_features,
     return feature_arrays
 
 
-# ======================= ACFG / STATISTICS / VORONOI EXPORTERS =======================
-def save_acfg_json(out_dir, base, target_name, blocks, node_order,
+# ======================= FACFG / STATISTICS / VORONOI EXPORTERS =======================
+def save_facfg_json(out_dir, base, target_name, blocks, node_order,
                     node_index, adj_directed, signal_source, edge_mode,
                     voronoi_distance, eps):
-    """Emit ``<base>_acfg.json`` (schema v3)."""
+    """Emit ``<base>_facfg.json`` with the version-4 feature schema."""
     nodes = []
     for ea in node_order:
         b = blocks[ea]
@@ -1977,7 +1978,7 @@ def save_acfg_json(out_dir, base, target_name, blocks, node_order,
 
     payload = {
         "schema_version": FEATURE_SCHEMA_VERSION,
-        "kind": "bofuzz-acfg-v1",
+        "kind": "bofuzz-facfg",
         "target": target_name,
         "signal_source": signal_source,
         "moran_edge_mode": edge_mode,
@@ -1988,19 +1989,19 @@ def save_acfg_json(out_dir, base, target_name, blocks, node_order,
         "nodes": nodes,
         "edges": edges,
     }
-    out_path = os.path.join(out_dir, f"{base}_acfg.json")
+    out_path = os.path.join(out_dir, f"{base}_facfg.json")
     with open(out_path, "w") as f:
         json.dump(payload, f, indent=2)
     if VERBOSE:
-        print(f"[+] Saved ACFG -> {out_path}")
+        print(f"[+] Saved FACFG -> {out_path}")
     return out_path
 
 
-def save_acfg_voronoi_json(out_dir, base, target_name, seeds,
+def save_facfg_voronoi_json(out_dir, base, target_name, seeds,
                             regions_by_sancov, node_assignment,
                             unassigned_nodes, n_nodes, gamma,
                             distance_mode, aggregation_mode):
-    """Emit ``<base>_acfg_voronoi.json`` (schema v3)."""
+    """Emit ``<base>_facfg_voronoi.json`` with the version-4 feature schema."""
     regions = []
     n_valid_seeds = 0
     n_unmapped = 0
@@ -2034,12 +2035,12 @@ def save_acfg_voronoi_json(out_dir, base, target_name, seeds,
     unassigned_ratio = (len(unassigned_nodes) / float(n_nodes)) if n_nodes > 0 else 0.0
     payload = {
         "schema_version": FEATURE_SCHEMA_VERSION,
-        "kind": "bofuzz-acfg-voronoi-v1",
+        "kind": "bofuzz-facfg-voronoi",
         "target": target_name,
         "distance_mode": distance_mode,
         "aggregation_mode": aggregation_mode,
         "gamma": gamma,
-        "n_acfg_nodes": n_nodes,
+        "n_facfg_nodes": n_nodes,
         "n_sancov_sites": len(seeds),
         "valid_seed_nodes": n_valid_seeds,
         "unmapped_sancov_sites": n_unmapped,
@@ -2048,17 +2049,17 @@ def save_acfg_voronoi_json(out_dir, base, target_name, seeds,
         "unassigned_node_ratio": finite_or_zero(unassigned_ratio),
         "regions": regions,
     }
-    out_path = os.path.join(out_dir, f"{base}_acfg_voronoi.json")
+    out_path = os.path.join(out_dir, f"{base}_facfg_voronoi.json")
     with open(out_path, "w") as f:
         json.dump(payload, f, indent=2)
     if VERBOSE:
-        print(f"[+] Saved ACFG Voronoi -> {out_path}")
+        print(f"[+] Saved FACFG Voronoi -> {out_path}")
     return out_path
 
 
-def save_sancov_acfg_json(out_dir, base, target_name, sancov_seeds,
-                           regions_by_sancov, node_assignment, acfg_adj):
-    # Emit <base>_sancov_acfg.json for runtime frontier computation.
+def save_sancov_facfg_json(out_dir, base, target_name, sancov_seeds,
+                           regions_by_sancov, node_assignment, facfg_adj):
+    # Emit <base>_sancov_facfg.json for runtime frontier computation.
     n_sancov = len(sancov_seeds)
     successors = [set() for _ in range(n_sancov)]
     predecessors = [set() for _ in range(n_sancov)]
@@ -2072,7 +2073,7 @@ def save_sancov_acfg_json(out_dir, base, target_name, sancov_seeds,
             return None
         return int(owner)
 
-    for u, vs in acfg_adj.items():
+    for u, vs in facfg_adj.items():
         su = owner_sancov(u)
         if su is None:
             continue
@@ -2100,8 +2101,8 @@ def save_sancov_acfg_json(out_dir, base, target_name, sancov_seeds,
         })
 
     payload = {
-        "schema_version": 1,
-        "kind": "bofuzz-sancov-acfg-v1",
+        "schema_version": FEATURE_SCHEMA_VERSION,
+        "kind": "bofuzz-sancov-facfg",
         "target": target_name,
         "n_sancov_sites": n_sancov,
         "nodes": nodes,
@@ -2110,19 +2111,19 @@ def save_sancov_acfg_json(out_dir, base, target_name, sancov_seeds,
     }
 
     if len(payload["successors"]) != n_sancov:
-        raise RuntimeError("sancov ACFG successors length mismatch")
+        raise RuntimeError("sancov FACFG successors length mismatch")
     if len(payload["predecessors"]) != n_sancov:
-        raise RuntimeError("sancov ACFG predecessors length mismatch")
+        raise RuntimeError("sancov FACFG predecessors length mismatch")
 
-    out_path = os.path.join(out_dir, f"{base}_sancov_acfg.json")
+    out_path = os.path.join(out_dir, f"{base}_sancov_facfg.json")
     with open(out_path, "w") as f:
         json.dump(payload, f, indent=2)
     if VERBOSE:
-        print(f"[+] Saved sancov ACFG -> {out_path}")
+        print(f"[+] Saved sancov FACFG -> {out_path}")
     return out_path
 
 
-def save_acfg_statistics_json(out_dir, base, target_name, schema_features,
+def save_facfg_statistics_json(out_dir, base, target_name, schema_features,
                                 ranked_stats, n_nodes, n_edges,
                                 signal_source, edge_mode, eps,
                                 runtime_map_meta,
@@ -2132,8 +2133,8 @@ def save_acfg_statistics_json(out_dir, base, target_name, schema_features,
     The statistics JSON exposes multiple feature-selection views for
     ablation experiments:
 
-      * ``top6_abs_acfg_rds`` captures the full ACFG-RDS regional-guidance
-        score (largest ``abs(acfg_rds)``).
+      * ``top6_abs_facfg_rds`` captures the full FACFG-RDS regional-guidance
+        score (largest ``abs(facfg_rds)``).
       * ``top6_gini`` isolates feature-strength concentration without
         graph autocorrelation (largest ``gini_strength``).
       * ``random6`` is a deterministic random baseline sampled uniformly
@@ -2141,7 +2142,7 @@ def save_acfg_statistics_json(out_dir, base, target_name, schema_features,
 
     No view changes BOFuzz runtime behavior automatically; users must
     explicitly pass the desired vec-mask to BOFuzz. The legacy ``top4``
-    view (largest ``abs(acfg_rds)``) is kept for backward compatibility
+    view (largest ``abs(facfg_rds)``) is kept for backward compatibility
     with existing tooling. The ambiguous generic ``top6`` field is no
     longer emitted; consumers should pick an explicit selection view.
 
@@ -2158,13 +2159,13 @@ def save_acfg_statistics_json(out_dir, base, target_name, schema_features,
         if spec["id"] in rank_by_id
     ]
 
-    # --- top6_abs_acfg_rds: first six by abs-RDS ranking ---------------
+    # --- top6_abs_facfg_rds: first six by abs-RDS ranking ---------------
     top6_abs_rows = ranked_stats[:6]
 
     # --- top6_gini: first six by Gini-only ranking ---------------------
     # Recompute the Gini ranking here (cheap) so we never rely on a stale
     # ordering even if ``ranked_stats`` is mutated by the caller.
-    gini_ranked = rank_acfg_stats_by_gini(ranked_stats, schema_features)
+    gini_ranked = rank_facfg_stats_by_gini(ranked_stats, schema_features)
     top6_gini_rows = gini_ranked[:6]
 
     # --- random6: deterministic uniform sample without replacement ----
@@ -2189,7 +2190,7 @@ def save_acfg_statistics_json(out_dir, base, target_name, schema_features,
     top4_mask = vec_mask_from_feature_ids(schema_features, top4_ids)
 
     top6_abs_payload = make_feature_selection_payload(
-        "largest abs(acfg_rds)", top6_abs_rows, schema_features,
+        "largest abs(facfg_rds)", top6_abs_rows, schema_features,
     )
     top6_gini_payload = make_feature_selection_payload(
         "largest gini_strength", top6_gini_rows, schema_features,
@@ -2228,20 +2229,20 @@ def save_acfg_statistics_json(out_dir, base, target_name, schema_features,
 
     payload = {
         "schema_version": FEATURE_SCHEMA_VERSION,
-        "kind": "bofuzz-acfg-statistics-v1",
+        "kind": "bofuzz-facfg-statistics",
         "target": target_name,
         "signal_source": signal_source,
         "moran_edge_mode": edge_mode,
         "eps": eps,
-        "ranking_metric": "abs_acfg_rds",
+        "ranking_metric": "abs_facfg_rds",
         "ranking_semantics": (
-            "features are ranked by absolute signed ACFG-RDS; "
+            "features are ranked by absolute signed FACFG-RDS; "
             "sign is preserved for interpretation"
         ),
         "negative_scores_allowed_in_topk": True,
         "selection_views": {
             "available": [
-                "top6_abs_acfg_rds",
+                "top6_abs_facfg_rds",
                 "top6_gini",
                 "random6",
             ],
@@ -2251,7 +2252,7 @@ def save_acfg_statistics_json(out_dir, base, target_name, schema_features,
                 "BOFuzz uses the vec-mask explicitly passed by the user."
             ),
             "analysis_note": (
-                "top6_abs_acfg_rds, top6_gini, and random6 are emitted "
+                "top6_abs_facfg_rds, top6_gini, and random6 are emitted "
                 "for ablation experiments."
             ),
         },
@@ -2260,22 +2261,22 @@ def save_acfg_statistics_json(out_dir, base, target_name, schema_features,
         "n_edges": n_edges,
         "features": features_in_schema_order,
         "top4": {
-            "selection_rule": "largest abs(acfg_rds)",
+            "selection_rule": "largest abs(facfg_rds)",
             "vec_mask": top4_mask,
             "features": top4_ids,
             "feature_details": [
                 {
                     "feature_id": row["feature_id"],
                     "feature_name": row["feature_name"],
-                    "acfg_rds": row["acfg_rds"],
-                    "abs_acfg_rds": row["abs_acfg_rds"],
+                    "facfg_rds": row["facfg_rds"],
+                    "abs_facfg_rds": row["abs_facfg_rds"],
                     "sign": row["sign"],
-                    "rank_by_abs_acfg_rds": row["rank_by_abs_acfg_rds"],
+                    "rank_by_abs_facfg_rds": row["rank_by_abs_facfg_rds"],
                 }
                 for row in top4_rows
             ],
         },
-        "top6_abs_acfg_rds": top6_abs_payload,
+        "top6_abs_facfg_rds": top6_abs_payload,
         "top6_gini": top6_gini_payload,
         "random6": random6_payload,
         "runtime_map_aggregation": runtime_map_meta,
@@ -2284,14 +2285,14 @@ def save_acfg_statistics_json(out_dir, base, target_name, schema_features,
     with open(stats_path, "w") as f:
         json.dump(payload, f, indent=2)
     if VERBOSE:
-        print(f"[+] Saved ACFG statistics -> {stats_path}")
+        print(f"[+] Saved FACFG statistics -> {stats_path}")
 
-    top4_path = os.path.join(out_dir, f"{base}_acfg_rds_top4_vec_mask.txt")
+    top4_path = os.path.join(out_dir, f"{base}_facfg_rds_top4_vec_mask.txt")
     with open(top4_path, "w") as f:
         f.write(top4_mask + "\n")
 
     top6_abs_path = os.path.join(
-        out_dir, f"{base}_top6_abs_acfg_rds_vec_mask.txt",
+        out_dir, f"{base}_top6_abs_facfg_rds_vec_mask.txt",
     )
     with open(top6_abs_path, "w") as f:
         f.write(top6_abs_payload["vec_mask"] + "\n")
@@ -2306,18 +2307,18 @@ def save_acfg_statistics_json(out_dir, base, target_name, schema_features,
 
     if VERBOSE:
         print(f"[+] Saved top4 vec mask           -> {top4_path}")
-        print(f"[+] Saved top6_abs_acfg_rds mask  -> {top6_abs_path}")
+        print(f"[+] Saved top6_abs_facfg_rds mask  -> {top6_abs_path}")
         print(f"[+] Saved top6_gini mask          -> {top6_gini_path}")
         print(f"[+] Saved random6 mask            -> {random6_path}")
 
     return {
         "stats_path": stats_path,
         "top4_mask_path": top4_path,
-        "top6_abs_acfg_rds_mask_path": top6_abs_path,
+        "top6_abs_facfg_rds_mask_path": top6_abs_path,
         "top6_gini_mask_path": top6_gini_path,
         "random6_mask_path": random6_path,
         "top4_rows": top4_rows,
-        "top6_abs_acfg_rds_rows": top6_abs_rows,
+        "top6_abs_facfg_rds_rows": top6_abs_rows,
         "top6_gini_rows": top6_gini_rows,
         "random6_rows": random6_rows,
         "random6_derived_seed": derived_seed,
@@ -2325,7 +2326,7 @@ def save_acfg_statistics_json(out_dir, base, target_name, schema_features,
 
 
 class _MockBlock(object):
-    """Minimal BBlock stand-in for ``--self-test-acfg-stats``."""
+    """Minimal BBlock stand-in for ``--self-test-facfg-stats``."""
     __slots__ = ("func_ea", "addr", "raw_attrs", "norm_attrs", "debug")
 
     def __init__(self, addr, raw=None, norm=None):
@@ -2340,8 +2341,8 @@ def _approx(a, b, tol=1e-9):
     return abs(float(a) - float(b)) <= tol
 
 
-def run_acfg_self_tests():
-    """Pure-Python self-tests for ACFG statistics and Voronoi aggregation.
+def run_facfg_self_tests():
+    """Pure-Python self-tests for FACFG statistics and Voronoi aggregation.
 
     Implements every case in plan section 17. Returns 0 on success, raises
     AssertionError otherwise. Imports nothing from IDA so it runs from a
@@ -2355,6 +2356,12 @@ def run_acfg_self_tests():
         else:
             print(f"  FAIL  {name}: {detail}")
             failures.append(name)
+
+    normalization = normalization_metadata()
+    check("normalization policy uses numeric schema_version",
+          normalization.get("default") == "nonnegative_log1p_minmax"
+          and type(normalization.get("schema_version")) is int
+          and normalization["schema_version"] == FEATURE_SCHEMA_VERSION)
 
     print("[self-test] uniform values")
     z_uniform = [1.0, 1.0, 1.0, 1.0]
@@ -2413,9 +2420,9 @@ def run_acfg_self_tests():
         0x1040: set(),
     }
     blocks_fake = {ea: _MockBlock(ea) for ea in cfg}
-    node_order_fake, node_index_fake = build_acfg_index(blocks_fake)
+    node_order_fake, node_index_fake = build_facfg_index(blocks_fake)
     expected_order = [0x1000, 0x1010, 0x1020, 0x1030, 0x1040]
-    check("ACFG node order sorted by address",
+    check("FACFG node order sorted by address",
           node_order_fake == expected_order,
           f"got {node_order_fake}")
     vor_adj = build_voronoi_adjacency(cfg, node_index_fake)
@@ -2425,7 +2432,7 @@ def run_acfg_self_tests():
         {"sancov_index": 1, "pc": "0x1030",
          "bb_start": "0x1030", "node_index": node_index_fake[0x1030]},
     ]
-    regions, assign, unassigned = build_acfg_voronoi_regions(
+    regions, assign, unassigned = build_facfg_voronoi_regions(
         len(node_order_fake), seeds_fake, vor_adj,
     )
     # seed 0 owns nodes 0,1,2 ; seed 1 owns nodes 3,4 ; nothing unassigned.
@@ -2445,13 +2452,13 @@ def run_acfg_self_tests():
     print("[self-test] directed-successor unassigned (0->1 and 2->3 with seed=0)")
     cfg2 = {0x2000: {0x2010}, 0x2010: set(), 0x2020: {0x2030}, 0x2030: set()}
     blocks_fake2 = {ea: _MockBlock(ea) for ea in cfg2}
-    node_order_2, node_index_2 = build_acfg_index(blocks_fake2)
+    node_order_2, node_index_2 = build_facfg_index(blocks_fake2)
     vor_adj_2 = build_voronoi_adjacency(cfg2, node_index_2)
     seeds_2 = [
         {"sancov_index": 0, "pc": "0x2000",
          "bb_start": "0x2000", "node_index": node_index_2[0x2000]},
     ]
-    regions2, assign2, unassigned2 = build_acfg_voronoi_regions(
+    regions2, assign2, unassigned2 = build_facfg_voronoi_regions(
         len(node_order_2), seeds_2, vor_adj_2,
     )
     check("seed=0 owns {0,1}",
@@ -2466,7 +2473,7 @@ def run_acfg_self_tests():
     # 0 and 1 both reach node 2 at distance 1: 0->2 and 1->2.
     cfg_tie = {0xA: {0xC}, 0xB: {0xC}, 0xC: set()}
     blocks_tie = {ea: _MockBlock(ea) for ea in cfg_tie}
-    n_order_t, n_idx_t = build_acfg_index(blocks_tie)
+    n_order_t, n_idx_t = build_facfg_index(blocks_tie)
     vor_t = build_voronoi_adjacency(cfg_tie, n_idx_t)
     # Reverse sancov order on purpose: smaller index should still win.
     seeds_tie = [
@@ -2475,7 +2482,7 @@ def run_acfg_self_tests():
         {"sancov_index": 3, "pc": "0xA",
          "bb_start": "0xA", "node_index": n_idx_t[0xA]},
     ]
-    regions_t, assign_t, _u = build_acfg_voronoi_regions(
+    regions_t, assign_t, _u = build_facfg_voronoi_regions(
         len(n_order_t), seeds_tie, vor_t,
     )
     check("tie-break -> sancov 3 (smaller) owns node 0xC",
@@ -2531,20 +2538,20 @@ def run_acfg_self_tests():
     feat_values = [0.0, 0.0, 10.0, 10.0, 10.0]
     for ea, v in zip(eas, feat_values):
         blocks_pipe[ea] = _MockBlock(ea, norm={"test_feature": v})
-    node_order_p, node_index_p = build_acfg_index(blocks_pipe)
-    adj_p = build_acfg_adjacency(cfg, node_index_p, edge_mode="directed")
+    node_order_p, node_index_p = build_facfg_index(blocks_pipe)
+    adj_p = build_facfg_adjacency(cfg, node_index_p, edge_mode="directed")
     schema = [{"id": "T00", "name": "test_feature", "group": "instruction"}]
-    stats, ranked = compute_acfg_feature_statistics(
+    stats, ranked = compute_facfg_feature_statistics(
         blocks_pipe, schema, node_order_p, adj_p,
         signal_source="norm", eps=1e-8, edge_mode="directed",
     )
     check("stats list non-empty", len(stats) == 1, f"got {len(stats)}")
-    check("ranked entry has rank_by_abs_acfg_rds",
-          ranked[0].get("rank_by_abs_acfg_rds") == 1,
+    check("ranked entry has rank_by_abs_facfg_rds",
+          ranked[0].get("rank_by_abs_facfg_rds") == 1,
           f"got {ranked[0]}")
-    check("clustered signal -> abs_acfg_rds > 0",
-          ranked[0]["abs_acfg_rds"] > 0.0,
-          f"got {ranked[0]['abs_acfg_rds']}")
+    check("clustered signal -> abs_facfg_rds > 0",
+          ranked[0]["abs_facfg_rds"] > 0.0,
+          f"got {ranked[0]['abs_facfg_rds']}")
 
     print("[self-test] vec_mask_from_feature_ids")
     schema16 = _build_runtime_schema()["features"]
@@ -2561,9 +2568,9 @@ def run_acfg_self_tests():
     # the formula, not a bug).
     cfg_one_edge = {0x100: {0x110}, 0x110: set()}
     blocks_oe = {ea: _MockBlock(ea) for ea in cfg_one_edge}
-    _, ni_oe = build_acfg_index(blocks_oe)
-    adj_dir = build_acfg_adjacency(cfg_one_edge, ni_oe, edge_mode="directed")
-    adj_und = build_acfg_adjacency(cfg_one_edge, ni_oe, edge_mode="undirected")
+    _, ni_oe = build_facfg_index(blocks_oe)
+    adj_dir = build_facfg_adjacency(cfg_one_edge, ni_oe, edge_mode="directed")
+    adj_und = build_facfg_adjacency(cfg_one_edge, ni_oe, edge_mode="undirected")
     s0_dir = sum(len(v) for v in adj_dir.values())
     s0_und = sum(len(v) for v in adj_und.values())
     check("directed mode has S0=1 (single CFG edge)", s0_dir == 1,
@@ -2585,7 +2592,7 @@ def run_acfg_self_tests():
           f"got {vor_oe}")
 
     # ------------------------------------------------------------------
-    # Plan section 4 — abs(ACFG-RDS) ranking and top-k mask tests.
+    # Plan section 4 — abs(FACFG-RDS) ranking and top-k mask tests.
     # ------------------------------------------------------------------
     schema16 = _build_runtime_schema()["features"]
 
@@ -2593,8 +2600,8 @@ def run_acfg_self_tests():
         # Build the minimal subset of fields the ranking helper needs.
         return {
             "feature_id": fid,
-            "acfg_rds": rds,
-            "abs_acfg_rds": abs(rds),
+            "facfg_rds": rds,
+            "abs_facfg_rds": abs(rds),
             "sign": "positive" if rds > 0 else "negative" if rds < 0 else "zero",
         }
 
@@ -2603,15 +2610,15 @@ def run_acfg_self_tests():
         _mk_row("I00", 0.10),
         _mk_row("I01", -0.50),
     ]
-    ranked_neg = rank_acfg_stats_by_abs(stats_neg, schema16)
+    ranked_neg = rank_facfg_stats_by_abs(stats_neg, schema16)
     check("|-0.50| outranks |+0.10| -> I01 first",
           ranked_neg[0]["feature_id"] == "I01"
           and ranked_neg[1]["feature_id"] == "I00",
           f"got {[r['feature_id'] for r in ranked_neg]}")
-    check("rank_by_abs_acfg_rds is 1-based and assigned",
-          ranked_neg[0]["rank_by_abs_acfg_rds"] == 1
-          and ranked_neg[1]["rank_by_abs_acfg_rds"] == 2,
-          f"got {[r['rank_by_abs_acfg_rds'] for r in ranked_neg]}")
+    check("rank_by_abs_facfg_rds is 1-based and assigned",
+          ranked_neg[0]["rank_by_abs_facfg_rds"] == 1
+          and ranked_neg[1]["rank_by_abs_facfg_rds"] == 2,
+          f"got {[r['rank_by_abs_facfg_rds'] for r in ranked_neg]}")
 
     print("[self-test] abs-ranking: top-k can include negative features")
     stats_topk_neg = [
@@ -2620,7 +2627,7 @@ def run_acfg_self_tests():
         _mk_row("S02", -0.10),
         _mk_row("S03", 0.05),
     ]
-    ranked_topk = rank_acfg_stats_by_abs(stats_topk_neg, schema16)
+    ranked_topk = rank_facfg_stats_by_abs(stats_topk_neg, schema16)
     top2_ids = [row["feature_id"] for row in ranked_topk[:2]]
     check("top2 by |rds| == ['S00', 'S01'] (S00 is negative)",
           top2_ids == ["S00", "S01"], f"got {top2_ids}")
@@ -2631,7 +2638,7 @@ def run_acfg_self_tests():
         _mk_row("I01", 0.01),
         _mk_row("I02", -0.02),
     ]
-    ranked_zero = rank_acfg_stats_by_abs(stats_zero, schema16)
+    ranked_zero = rank_facfg_stats_by_abs(stats_zero, schema16)
     order_zero = [row["feature_id"] for row in ranked_zero]
     check("order is ['I02', 'I01', 'I00']",
           order_zero == ["I02", "I01", "I00"], f"got {order_zero}")
@@ -2645,7 +2652,7 @@ def run_acfg_self_tests():
         _mk_row("I01", -0.10),
         _mk_row("I00", 0.10),
     ]
-    ranked_tie = rank_acfg_stats_by_abs(stats_tie, schema16)
+    ranked_tie = rank_facfg_stats_by_abs(stats_tie, schema16)
     tie_order = [row["feature_id"] for row in ranked_tie]
     check("tie-break by schema order -> ['I00', 'I01']",
           tie_order == ["I00", "I01"], f"got {tie_order}")
@@ -2670,7 +2677,7 @@ def run_acfg_self_tests():
         _mk_row("S00", 0.10),
         _mk_row("S01", 0.09),
     ]
-    ranked_nq = rank_acfg_stats_by_abs(stats_no_quota, schema16)
+    ranked_nq = rank_facfg_stats_by_abs(stats_no_quota, schema16)
     top4_nq_ids = [row["feature_id"] for row in ranked_nq[:4]]
     check("top4 == ['I00','I01','I02','I03'] (no structural quota)",
           top4_nq_ids == ["I00", "I01", "I02", "I03"],
@@ -2684,8 +2691,8 @@ def run_acfg_self_tests():
             "feature_id": fid,
             "feature_name": fid,
             "group": "instruction" if fid.startswith("I") else "structural",
-            "acfg_rds": rds,
-            "abs_acfg_rds": abs(rds),
+            "facfg_rds": rds,
+            "abs_facfg_rds": abs(rds),
             "sign": "positive" if rds > 0 else "negative" if rds < 0 else "zero",
             "gini_strength": gini,
             "moran_i_rank_strength": mi,
@@ -2711,7 +2718,7 @@ def run_acfg_self_tests():
         _mk_row_full("I02", 0.0, 0.50),  # ties I01 by gini, but later in schema
         _mk_row_full("S00", 0.0, 0.10),
     ]
-    ranked_g = rank_acfg_stats_by_gini(gini_rows, schema16)
+    ranked_g = rank_facfg_stats_by_gini(gini_rows, schema16)
     order_g = [row["feature_id"] for row in ranked_g]
     check("gini ranking order is ['I01','I02','I00','S00']",
           order_g == ["I01", "I02", "I00", "S00"], f"got {order_g}")
@@ -2756,8 +2763,8 @@ def run_acfg_self_tests():
         _mk_row_full("I00", -0.20, 0.10),
     ]
     # Annotate ranks on each row so feature_details has them.
-    rank_acfg_stats_by_abs(payload_rows, schema16)
-    rank_acfg_stats_by_gini(payload_rows, schema16)
+    rank_facfg_stats_by_abs(payload_rows, schema16)
+    rank_facfg_stats_by_gini(payload_rows, schema16)
     pl = make_feature_selection_payload("test rule", payload_rows, schema16)
     check("payload features preserve input order",
           pl["features"] == ["S02", "I00"], f"got {pl['features']}")
@@ -2767,16 +2774,16 @@ def run_acfg_self_tests():
           f"got {pl['vec_mask']} expected {expected_pl_mask}")
     check("payload feature_details has all required fields",
           all(
-              {"feature_id", "feature_name", "group", "acfg_rds",
-               "abs_acfg_rds", "sign", "rank_by_abs_acfg_rds",
+              {"feature_id", "feature_name", "group", "facfg_rds",
+               "abs_facfg_rds", "sign", "rank_by_abs_facfg_rds",
                "gini_strength", "rank_by_gini",
                "moran_i_rank_strength"}.issubset(fd.keys())
               for fd in pl["feature_details"]
           ), f"got {pl['feature_details']}")
 
-    print("[self-test] save_acfg_statistics_json: full selection-view contract")
+    print("[self-test] save_facfg_statistics_json: full selection-view contract")
     # Synthesize a tiny but full schema and ranked stats so we can exercise
-    # save_acfg_statistics_json end-to-end without an IDA dependency.
+    # save_facfg_statistics_json end-to-end without an IDA dependency.
     import tempfile
     synth_rows = []
     schema_ids = [spec["id"] for spec in schema16]
@@ -2791,10 +2798,52 @@ def run_acfg_self_tests():
             gini = 0.30 + (i * 0.001)
         synth_rows.append(_mk_row_full(fid, rds, gini, mi=rds / 2.0))
 
-    ranked_synth = rank_acfg_stats_by_abs(synth_rows, schema16)
-    rank_acfg_stats_by_gini(synth_rows, schema16)
+    ranked_synth = rank_facfg_stats_by_abs(synth_rows, schema16)
+    rank_facfg_stats_by_gini(synth_rows, schema16)
     with tempfile.TemporaryDirectory() as tmp:
-        result = save_acfg_statistics_json(
+        for block in blocks_fake.values():
+            block.raw_attrs = {spec["name"]: 1.0 for spec in schema16}
+            block.norm_attrs = {spec["name"]: 0.5 for spec in schema16}
+        full_path = save_facfg_json(
+            tmp, "synthetic", "synthetic_target", blocks_fake,
+            node_order_fake, node_index_fake,
+            build_facfg_adjacency(cfg, node_index_fake),
+            signal_source="norm", edge_mode="directed",
+            voronoi_distance="directed-successor", eps=1e-8,
+        )
+        voronoi_path = save_facfg_voronoi_json(
+            tmp, "synthetic", "synthetic_target", seeds_fake,
+            regions, assign, unassigned, len(node_order_fake), 0.5,
+            "directed-successor", "sum",
+        )
+        sancov_path = save_sancov_facfg_json(
+            tmp, "synthetic", "synthetic_target", seeds_fake,
+            regions, assign, build_facfg_adjacency(cfg, node_index_fake),
+        )
+        with open(full_path) as fh:
+            full_graph = json.load(fh)
+        with open(voronoi_path) as fh:
+            voronoi_graph = json.load(fh)
+        with open(sancov_path) as fh:
+            sancov_graph = json.load(fh)
+        check("full FACFG export has 16 annotated node features",
+              os.path.basename(full_path) == "synthetic_facfg.json"
+              and full_graph["schema_version"] == 4
+              and full_graph["kind"] == "bofuzz-facfg"
+              and len(full_graph["nodes"][0]["attrs_raw"]) == 16
+              and len(full_graph["nodes"][0]["attrs_norm"]) == 16)
+        check("Voronoi FACFG export uses the new contract",
+              os.path.basename(voronoi_path) == "synthetic_facfg_voronoi.json"
+              and voronoi_graph["schema_version"] == 4
+              and voronoi_graph["kind"] == "bofuzz-facfg-voronoi"
+              and voronoi_graph["n_facfg_nodes"] == len(node_order_fake))
+        check("sancov FACFG export uses the new contract",
+              os.path.basename(sancov_path) == "synthetic_sancov_facfg.json"
+              and sancov_graph["schema_version"] == FEATURE_SCHEMA_VERSION
+              and sancov_graph["kind"] == "bofuzz-sancov-facfg"
+              and len(sancov_graph["successors"]) == len(seeds_fake))
+
+        result = save_facfg_statistics_json(
             tmp, "synthetic", "synthetic_target", schema16,
             ranked_synth, n_nodes=42, n_edges=87,
             signal_source="norm", edge_mode="directed", eps=1e-8,
@@ -2803,19 +2852,23 @@ def run_acfg_self_tests():
         )
         with open(result["stats_path"]) as fh:
             stats_obj = json.load(fh)
+        check("statistics export uses the FACFG contract",
+              stats_obj["schema_version"] == 4
+              and stats_obj["kind"] == "bofuzz-facfg-statistics"
+              and stats_obj["ranking_metric"] == "abs_facfg_rds")
 
         check("no generic top6 field emitted",
               "top6" not in stats_obj, f"keys={sorted(stats_obj.keys())}")
-        for key in ("top6_abs_acfg_rds", "top6_gini", "random6",
+        for key in ("top6_abs_facfg_rds", "top6_gini", "random6",
                     "selection_views", "selection_view_overlap"):
             check(f"statistics JSON has {key!r}",
                   key in stats_obj, f"keys={sorted(stats_obj.keys())}")
 
-        # Decision 5 + Step 5: top6_abs_acfg_rds matches first 6 of abs ranking.
+        # Decision 5 + Step 5: top6_abs_facfg_rds matches first 6 of abs ranking.
         expected_abs_ids = [row["feature_id"] for row in ranked_synth[:6]]
-        check("top6_abs_acfg_rds.features == first six abs-ranked",
-              stats_obj["top6_abs_acfg_rds"]["features"] == expected_abs_ids,
-              f"got {stats_obj['top6_abs_acfg_rds']['features']}")
+        check("top6_abs_facfg_rds.features == first six abs-ranked",
+              stats_obj["top6_abs_facfg_rds"]["features"] == expected_abs_ids,
+              f"got {stats_obj['top6_abs_facfg_rds']['features']}")
 
         # Decision 4 + Step 6: top6_gini matches first 6 by Gini-only ranking.
         gini_sorted = sorted(
@@ -2829,7 +2882,7 @@ def run_acfg_self_tests():
               stats_obj["top6_gini"]["features"] == expected_gini_ids,
               f"got {stats_obj['top6_gini']['features']}")
         # In this synthesis I03 has the largest gini so it MUST show up in
-        # top6_gini but not necessarily in top6_abs_acfg_rds.
+        # top6_gini but not necessarily in top6_abs_facfg_rds.
         check("synthetic I03 is in top6_gini",
               "I03" in stats_obj["top6_gini"]["features"],
               f"got {stats_obj['top6_gini']['features']}")
@@ -2851,7 +2904,7 @@ def run_acfg_self_tests():
               f"got {rnd['features']}")
 
         # vec_mask recomputes for every view (plan test 6).
-        for view in ("top6_abs_acfg_rds", "top6_gini", "random6"):
+        for view in ("top6_abs_facfg_rds", "top6_gini", "random6"):
             recomputed = vec_mask_from_feature_ids(
                 schema16, stats_obj[view]["features"],
             )
@@ -2863,7 +2916,7 @@ def run_acfg_self_tests():
         sv = stats_obj["selection_views"]
         check("selection_views.available is the locked triple",
               sv["available"]
-              == ["top6_abs_acfg_rds", "top6_gini", "random6"],
+              == ["top6_abs_facfg_rds", "top6_gini", "random6"],
               f"got {sv.get('available')}")
         check("selection_views.runtime_default is null",
               sv["runtime_default"] is None,
@@ -2879,7 +2932,7 @@ def run_acfg_self_tests():
 
         # Standalone mask files match the JSON (plan decision 8 / step 12).
         for view, path_key in (
-            ("top6_abs_acfg_rds", "top6_abs_acfg_rds_mask_path"),
+            ("top6_abs_facfg_rds", "top6_abs_facfg_rds_mask_path"),
             ("top6_gini",         "top6_gini_mask_path"),
             ("random6",           "random6_mask_path"),
         ):
@@ -2894,13 +2947,13 @@ def run_acfg_self_tests():
         for f in failures:
             print(f"    - {f}")
         raise AssertionError(
-            f"{len(failures)} ACFG self-test(s) failed: {failures}"
+            f"{len(failures)} FACFG self-test(s) failed: {failures}"
         )
     print("\n[self-test] ALL CHECKS PASSED")
     return 0
 
 
-def save_acfg_feature_ranking_debug(out_dir, base, ranked_stats):
+def save_facfg_feature_ranking_debug(out_dir, base, ranked_stats):
     """Optional human-readable per-feature ranking dump.
 
     Rows are emitted in abs-ranking order, so the file is safe to consume
@@ -2908,7 +2961,7 @@ def save_acfg_feature_ranking_debug(out_dir, base, ranked_stats):
     (``rank_abs``) and the Gini-only rank (``rank_gini``) are included so
     the file is also useful when inspecting Gini-only ablation runs.
     """
-    out_path = os.path.join(out_dir, f"{base}_acfg_feature_ranking.txt")
+    out_path = os.path.join(out_dir, f"{base}_facfg_feature_ranking.txt")
     header_fmt = (
         "{:<9s} {:<10s} {:<11s} {:<28s} "
         "{:>14s} {:>14s} {:>8s} {:>14s} {:>14s} {:>5s}\n"
@@ -2921,7 +2974,7 @@ def save_acfg_feature_ranking_debug(out_dir, base, ranked_stats):
         f.write(
             header_fmt.format(
                 "rank_abs", "rank_gini", "feature_id", "feature_name",
-                "acfg_rds", "abs_acfg_rds", "sign",
+                "facfg_rds", "abs_facfg_rds", "sign",
                 "gini", "moran_i", "act",
             )
         )
@@ -2929,12 +2982,12 @@ def save_acfg_feature_ranking_debug(out_dir, base, ranked_stats):
         for row in ranked_stats:
             f.write(
                 row_fmt.format(
-                    row["rank_by_abs_acfg_rds"],
+                    row["rank_by_abs_facfg_rds"],
                     row.get("rank_by_gini", 0),
                     row["feature_id"],
                     row["feature_name"],
-                    row["acfg_rds"],
-                    row["abs_acfg_rds"],
+                    row["facfg_rds"],
+                    row["abs_facfg_rds"],
                     row["sign"],
                     row["gini_strength"],
                     row["moran_i_rank_strength"],
@@ -2942,7 +2995,7 @@ def save_acfg_feature_ranking_debug(out_dir, base, ranked_stats):
                 )
             )
     if VERBOSE:
-        print(f"[+] Saved ACFG feature ranking debug -> {out_path}")
+        print(f"[+] Saved FACFG feature ranking debug -> {out_path}")
     return out_path
 
 
@@ -3094,7 +3147,7 @@ def _cross_platform_basename(path):
 # NOTE: the historical per-PC ``build_and_save_features_map`` and
 # ``build_and_save_features_map_for_u`` helpers used a per-block direct lookup
 # (with ``EPS_NON_TARGET`` for non-target PCs). They have been replaced by the
-# ACFG Voronoi region aggregation pipeline (plan Decision 9). The current
+# FACFG Voronoi region aggregation pipeline (plan Decision 9). The current
 # default map and debug JSON are emitted inline from ``run_extraction`` using
 # ``build_voronoi_runtime_feature_arrays`` so that every sancov site reflects
 # the directed-successor Voronoi region it represents, not just its seed
@@ -3220,26 +3273,26 @@ def parse_cli_args(argv):
         help="Enable verbose logging.",
     )
 
-    # ---- ACFG statistics flags (Decision 8 / 4 / 5 / 2) ----
+    # ---- FACFG statistics flags (Decision 8 / 4 / 5 / 2) ----
     parser.add_argument(
-        "--no-acfg-stats",
+        "--no-facfg-stats",
         action="store_true",
-        help="Disable ACFG-RDS statistics export.",
+        help="Disable FACFG-RDS statistics export.",
     )
     parser.add_argument(
-        "--acfg-stats-eps",
+        "--facfg-stats-eps",
         type=float,
         default=1e-8,
-        help="Near-zero threshold for ACFG-RDS feature strength.",
+        help="Near-zero threshold for FACFG-RDS feature strength.",
     )
     parser.add_argument(
-        "--acfg-stats-signal",
+        "--facfg-stats-signal",
         choices=["norm", "raw"],
         default="norm",
-        help="Feature signal source for ACFG statistics. Default: norm.",
+        help="Feature signal source for FACFG statistics. Default: norm.",
     )
     parser.add_argument(
-        "--acfg-edge-mode",
+        "--facfg-edge-mode",
         choices=["directed", "undirected"],
         default="directed",
         help="CFG adjacency mode for Moran's I. Default: directed.",
@@ -3266,7 +3319,7 @@ def parse_cli_args(argv):
         choices=["directed-successor"],
         default="directed-successor",
         help=(
-            "Graph distance mode for assigning ACFG blocks to sancov Voronoi "
+            "Graph distance mode for assigning FACFG blocks to sancov Voronoi "
             "regions. Default: directed-successor."
         ),
     )
@@ -3279,10 +3332,10 @@ def parse_cli_args(argv):
 
     # ---- Pure-Python self-test (Plan section 17) ----
     parser.add_argument(
-        "--self-test-acfg-stats",
+        "--self-test-facfg-stats",
         action="store_true",
         help=(
-            "Run pure-Python ACFG statistics and Voronoi aggregation "
+            "Run pure-Python FACFG statistics and Voronoi aggregation "
             "self-tests and exit."
         ),
     )
@@ -3498,27 +3551,27 @@ def run_extraction(args):
     out_dir = out_dir_override
 
     # =====================================================================
-    # ACFG construction + Voronoi partition over directed-successor edges
+    # FACFG construction + Voronoi partition over directed-successor edges
     # =====================================================================
-    print("[+] Building ACFG (full target-only) ...")
-    node_order, node_index = build_acfg_index(blocks)
+    print("[+] Building FACFG (full target-only) ...")
+    node_order, node_index = build_facfg_index(blocks)
     n_nodes = len(node_order)
-    acfg_adj = build_acfg_adjacency(CFG, node_index, args.acfg_edge_mode)
-    n_edges = sum(len(vs) for vs in acfg_adj.values())
+    facfg_adj = build_facfg_adjacency(CFG, node_index, args.facfg_edge_mode)
+    n_edges = sum(len(vs) for vs in facfg_adj.values())
     voronoi_adj = build_voronoi_adjacency(CFG, node_index)
-    print(f"    ACFG nodes={n_nodes} edges_{args.acfg_edge_mode}={n_edges}")
+    print(f"    FACFG nodes={n_nodes} edges_{args.facfg_edge_mode}={n_edges}")
 
-    print("[+] Mapping sancov sites to ACFG seed nodes ...")
+    print("[+] Mapping sancov sites to FACFG seed nodes ...")
     bb_cache = BBCache()
     sancov_seeds = build_sancov_seed_nodes(pcs, bb_cache, blocks, node_index)
-    # Fail fast if any two sancov sites map to the same ACFG block.
+    # Fail fast if any two sancov sites map to the same FACFG block.
     validate_unique_sancov_seed_nodes(sancov_seeds)
 
     print(
-        f"[+] Building ACFG Voronoi regions "
+        f"[+] Building FACFG Voronoi regions "
         f"(distance={args.sancov_voronoi_distance}, gamma={args.sancov_voronoi_gamma}) ..."
     )
-    regions_by_sancov, node_assignment, unassigned_nodes = build_acfg_voronoi_regions(
+    regions_by_sancov, node_assignment, unassigned_nodes = build_facfg_voronoi_regions(
         n_nodes, sancov_seeds, voronoi_adj,
     )
     valid_seed_count = sum(
@@ -3658,20 +3711,20 @@ def run_extraction(args):
         print(f"[+] Saved debug map -> {dbg_path}")
 
     # =====================================================================
-    # ACFG / Voronoi / Statistics exports
+    # FACFG / Voronoi / Statistics exports
     # =====================================================================
     target_name = base
 
-    acfg_path = save_acfg_json(
+    facfg_path = save_facfg_json(
         out_dir, base, target_name, blocks, node_order, node_index,
-        acfg_adj,
-        signal_source=args.acfg_stats_signal,
-        edge_mode=args.acfg_edge_mode,
+        facfg_adj,
+        signal_source=args.facfg_stats_signal,
+        edge_mode=args.facfg_edge_mode,
         voronoi_distance=args.sancov_voronoi_distance,
-        eps=args.acfg_stats_eps,
+        eps=args.facfg_stats_eps,
     )
 
-    voronoi_path = save_acfg_voronoi_json(
+    voronoi_path = save_facfg_voronoi_json(
         out_dir, base, target_name, sancov_seeds, regions_by_sancov,
         node_assignment, unassigned_nodes, n_nodes,
         gamma=args.sancov_voronoi_gamma,
@@ -3679,9 +3732,9 @@ def run_extraction(args):
         aggregation_mode=args.sancov_agg_mode,
     )
 
-    sancov_acfg_path = save_sancov_acfg_json(
+    sancov_facfg_path = save_sancov_facfg_json(
         out_dir, base, target_name, sancov_seeds, regions_by_sancov,
-        node_assignment, acfg_adj,
+        node_assignment, facfg_adj,
     )
 
     stats_path = None
@@ -3689,13 +3742,13 @@ def run_extraction(args):
     top6_abs_mask_path = None
     top6_gini_mask_path = None
     random6_mask_path = None
-    if not args.no_acfg_stats:
-        print("[+] Computing ACFG-RDS statistics over full target ACFG ...")
-        stats_unranked, ranked_stats = compute_acfg_feature_statistics(
-            blocks, schema_features, node_order, acfg_adj,
-            signal_source=args.acfg_stats_signal,
-            eps=args.acfg_stats_eps,
-            edge_mode=args.acfg_edge_mode,
+    if not args.no_facfg_stats:
+        print("[+] Computing FACFG-RDS statistics over full target FACFG ...")
+        stats_unranked, ranked_stats = compute_facfg_feature_statistics(
+            blocks, schema_features, node_order, facfg_adj,
+            signal_source=args.facfg_stats_signal,
+            eps=args.facfg_stats_eps,
+            edge_mode=args.facfg_edge_mode,
         )
         n_nodes_total = n_nodes
         unassigned_ratio = (
@@ -3713,24 +3766,24 @@ def run_extraction(args):
             "unassigned_nodes": len(unassigned_nodes),
             "unassigned_node_ratio": finite_or_zero(unassigned_ratio),
         }
-        stats_result = save_acfg_statistics_json(
+        stats_result = save_facfg_statistics_json(
             out_dir, base, target_name, schema_features, ranked_stats,
             n_nodes, n_edges,
-            signal_source=args.acfg_stats_signal,
-            edge_mode=args.acfg_edge_mode,
-            eps=args.acfg_stats_eps,
+            signal_source=args.facfg_stats_signal,
+            edge_mode=args.facfg_edge_mode,
+            eps=args.facfg_stats_eps,
             runtime_map_meta=runtime_map_meta,
             random_feature_seed=args.random_feature_seed,
         )
         stats_path = stats_result["stats_path"]
         top4_mask_path = stats_result["top4_mask_path"]
-        top6_abs_mask_path = stats_result["top6_abs_acfg_rds_mask_path"]
+        top6_abs_mask_path = stats_result["top6_abs_facfg_rds_mask_path"]
         top6_gini_mask_path = stats_result["top6_gini_mask_path"]
         random6_mask_path = stats_result["random6_mask_path"]
         if VERBOSE:
-            save_acfg_feature_ranking_debug(out_dir, base, ranked_stats)
+            save_facfg_feature_ranking_debug(out_dir, base, ranked_stats)
     else:
-        print("[+] ACFG-RDS statistics disabled (--no-acfg-stats)")
+        print("[+] FACFG-RDS statistics disabled (--no-facfg-stats)")
 
     # =====================================================================
     # Legacy schema files (unchanged)
@@ -3748,20 +3801,20 @@ def run_extraction(args):
     print(f"    Merged map     : {merged_path}")
     print(f"    Default map    : {default_path}")
     print(f"    Debug          : {dbg_path}")
-    print(f"    ACFG           : {acfg_path}")
-    print(f"    ACFG Voronoi   : {voronoi_path}")
-    print(f"    Sancov ACFG    : {sancov_acfg_path}")
+    print(f"    FACFG           : {facfg_path}")
+    print(f"    FACFG Voronoi   : {voronoi_path}")
+    print(f"    Sancov FACFG    : {sancov_facfg_path}")
     if stats_path:
         print(f"    Statistics            : {stats_path}")
         print(f"    Top4 mask             : {top4_mask_path}")
-        print(f"    Top6 abs_acfg_rds mask: {top6_abs_mask_path}")
+        print(f"    Top6 abs_facfg_rds mask: {top6_abs_mask_path}")
         print(f"    Top6 gini mask        : {top6_gini_mask_path}")
         print(f"    Random6 mask          : {random6_mask_path}")
         print(f"    Random6 base seed     : 0x{int(args.random_feature_seed):x}")
     print(f"    Schema         : {schema_path}")
     print(f"    Runtime schema : {runtime_schema_path}")
     print(f"    Sancov agg     : {args.sancov_agg_mode} gamma={args.sancov_voronoi_gamma}")
-    print(f"    Moran edge     : {args.acfg_edge_mode}")
+    print(f"    Moran edge     : {args.facfg_edge_mode}")
     print(f"    Mode           : {execution['mode']}")
     print(f"    Time           : {(time_end - time_start):.2f}s")
 
@@ -3777,10 +3830,10 @@ def main(args=None):
         else:
             args = parse_cli_args(sys.argv[1:])
 
-    # ``--self-test-acfg-stats`` runs entirely on Python stdlib and must
+    # ``--self-test-facfg-stats`` runs entirely on Python stdlib and must
     # NOT touch IDA. Handle it before bootstrap.
-    if getattr(args, "self_test_acfg_stats", False):
-        return run_acfg_self_tests()
+    if getattr(args, "self_test_facfg_stats", False):
+        return run_facfg_self_tests()
 
     bootstrap_ida_environment(args)
 

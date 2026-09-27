@@ -10,7 +10,7 @@ use libafl::Error;
 
 use super::factor::compute_factor;
 use super::metadata::{
-    FrontierMeta, GlobalStatsMeta, PathWeightMeta, SancovAcfgMeta, SancovIndexesMetadata,
+    FrontierMeta, GlobalStatsMeta, PathWeightMeta, SancovFacfgMeta, SancovIndexesMetadata,
     TestcaseFeatureWeightMeta, WeightComputeMode,
 };
 use super::stats::WeightStats;
@@ -62,12 +62,12 @@ where
 {
     let frontier = if mode == WeightComputeMode::Frontier {
         let fm = state.metadata_map().get::<FrontierMeta>().cloned();
-        let acfg = state.metadata_map().get::<SancovAcfgMeta>().cloned();
-        match (fm, acfg) {
-            (Some(fm), Some(acfg)) => Some(FrontierSnapshot {
+        let facfg = state.metadata_map().get::<SancovFacfgMeta>().cloned();
+        match (fm, facfg) {
+            (Some(fm), Some(facfg)) => Some(FrontierSnapshot {
                 f_prev: fm.f_prev,
                 f_next: fm.f_next,
-                successors: acfg.successors,
+                successors: facfg.successors,
             }),
             _ => None,
         }

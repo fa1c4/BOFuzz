@@ -50,4 +50,4 @@ tempfile = "3"
 
 [lib]
 name = "bofuzz"
-crate-type = ["staticlib"]
+crate-type = ["staticlib", "rlib"]

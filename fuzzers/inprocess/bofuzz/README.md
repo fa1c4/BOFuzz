@@ -10,7 +10,7 @@ BOFuzz/static_analysis/features_schema.json
 ```
 
 The schema defines 16 canonical features (I00–I07 instruction-level, S00–S07 structural-level)
-with `schema_version: 4`.
+with `schema_version: 4`. The runtime requires all 16 in canonical order.
 
 ## Build
 
@@ -49,7 +49,7 @@ Accepted fixed-mask formats:
 --vec-mask='1111111100000000'
 ```
 
-If absent, BOFuzz uses full-schema mode. An explicit mask is immutable for the full run: Explore credits, runtime credits, and TPE vectors use only enabled dimensions, with inactive schema dimensions omitted. All-zero masks are fatal.
+If absent, BOFuzz uses all 16 features (`1111111111111111`). An explicit mask is immutable for the full run: Explore credits, runtime credits, and TPE vectors use only enabled dimensions, with inactive schema dimensions omitted. All-zero masks are fatal.
 
 Adaptive mode is enabled with:
 ```bash
@@ -69,13 +69,23 @@ Credit-based initialization enqueues the exact normalized Explore-credit vector 
 `{target}_v_candidates.json` must contain weights-only vectors of length `active_dim`:
 ```json
 [
-  [0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125]
+  [0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625,
+   0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625]
 ]
 ```
 
 For full-schema and explicit-mask modes, a valid candidate file keeps priority over Explore-credit initialization; the credit vector is still recorded in `runtime_data.json`. For auto-credit mode, candidate files are always ignored and are not parsed or validated.
 
 If an explicit `--vec-mask` changes, candidate files must be regenerated.
+Old seven-coordinate candidates are rejected in full mode. Use a fresh output directory
+when moving a seven-feature run to the 16-feature default.
+
+The default `--weight-compute frontier` mode also requires
+`{target}_sancov_facfg.json` alongside the target binary. This FACFG
+(feature-annotated control-flow graph) projection is paired with the feature
+map by sancov site index. Its JSON contract is `kind: bofuzz-sancov-facfg`
+with `schema_version: 4`. A missing feature map
+is fatal unless `--feat-mode 0` explicitly requests cold fuzzing.
 
 ## Runtime Data
 
@@ -87,6 +97,7 @@ BOFuzz writes `<output_root>/runtime_data.json` atomically. The file records mas
 |---|---|---|
 | `--features-schema` | `BOFuzz/static_analysis/features_schema.json` | Path to schema |
 | `--features-map` | `{exe}_features_map.json` | Path to feature map |
+| `--sancov-facfg` | `{exe}_sancov_facfg.json` | Sancov FACFG required by default frontier weights |
 | `--vec-mask` | all enabled | Feature mask or `auto-credit` |
 | `--feat-mode` | `1` | 0=off, 1=weight, 2=power, 3=both |
 | `--explore-time-secs` | `43200` | Explore time in seconds |
@@ -100,17 +111,16 @@ BOFuzz writes `<output_root>/runtime_data.json` atomically. The file records mas
 All features enabled:
 ```bash
 ./target_fuzzer \
-  --features-schema BOFuzz/static_analysis/features_schema.json \
+  --features-schema /path/to/BOFuzz/static_analysis/features_schema.json \
   --features-map ./target_features_map.json \
   --feat-mode 1 \
-  --vec-mask='1111111111111111' \
   -i seeds -o findings
 ```
 
 Instruction-only:
 ```bash
 ./target_fuzzer \
-  --features-schema BOFuzz/static_analysis/features_schema.json \
+  --features-schema /path/to/BOFuzz/static_analysis/features_schema.json \
   --features-map ./target_features_map.json \
   --feat-mode 1 \
   --vec-mask='1111111100000000' \
@@ -120,7 +130,7 @@ Instruction-only:
 Auto-credit:
 ```bash
 ./target_fuzzer \
-  --features-schema BOFuzz/static_analysis/features_schema.json \
+  --features-schema /path/to/BOFuzz/static_analysis/features_schema.json \
   --features-map ./target_features_map.json \
   --feat-mode 1 \
   --vec-mask auto-credit \

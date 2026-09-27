@@ -28,7 +28,6 @@ SEED_ZIP="${SCRIPT_DIR}/seed_corpus.zip"
 ZLIB_GIT_URL="https://github.com/madler/zlib.git"
 ZLIB_BRANCH="develop"
 IDA_DIR="${IDA_DIR:-${HOME}/ida-pro-9.3}"
-CREDIT_TOP_K="${CREDIT_TOP_K:-8}"
 
 # =========================
 # Checks

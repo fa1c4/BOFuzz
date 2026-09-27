@@ -13,7 +13,6 @@ plans/
 benchs/
 run_all_benchs.sh
 extractor_run_logs/
-verify_abs_ranking.py
 
 
 # original ignore
