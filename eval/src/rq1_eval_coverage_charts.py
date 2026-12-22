@@ -94,10 +94,24 @@ report_data_paths = [
     "../data/bofuzz_report_data_beta.csv",
     "../data/baselines_report_data_alpha.csv",
     "../data/baselines_report_data_beta.csv",
+    "../data/baselines_report_data_gamma.csv",
 ]
 
 MIN_X_HOURS = 0.25   # 15min
 MAX_X_HOURS = 24.25  # 24h15min
+
+# All runs are extended to the same 24h endpoint with their last observed
+# coverage. The raw FuzzBench snapshots are taken every 900s, and runs that
+# end at 23.75h (or earlier) otherwise stop contributing to the mean/std.
+TRACE_END_SEC = 24 * 3600
+TRACE_INTERVAL_SEC = 900
+RUN_ID_COLUMNS = [
+    "fuzzer_norm",
+    "benchmark",
+    "experiment",
+    "time_started",
+    "trial_id",
+]
 
 # (3) sample points every 1 hour
 PLOT_STEP_HOURS = 1.0
@@ -155,6 +169,42 @@ def downsample_stats_every_1h(stats: pd.DataFrame, min_hours: float, max_hours: 
     )
     out["time_hours"] = out["time"] / 3600.0
     return out
+
+
+def forward_fill_run_tails(
+    data: pd.DataFrame,
+    end_sec: int = TRACE_END_SEC,
+    interval_sec: int = TRACE_INTERVAL_SEC,
+) -> tuple[pd.DataFrame, int, int]:
+    """
+    Carry each run's last observed edges_covered forward to the same 24h end.
+    Returns the extended frame, the number of runs extended, and the number of
+    appended sample points.
+    """
+    additions = []
+    extended_runs = 0
+
+    for _, run in data.groupby(RUN_ID_COLUMNS, sort=False, dropna=False):
+        last_time = int(run["time"].max())
+        if last_time >= end_sec:
+            continue
+
+        tail_times = np.arange(last_time + interval_sec, end_sec + 1, interval_sec)
+        if len(tail_times) == 0:
+            continue
+
+        last_row = run.loc[[run["time"].idxmax()]].copy()
+        tail = last_row.loc[last_row.index.repeat(len(tail_times))].reset_index(drop=True)
+        tail["time"] = tail_times
+        additions.append(tail)
+        extended_runs += 1
+
+    if not additions:
+        return data, 0, 0
+
+    added_rows = sum(len(x) for x in additions)
+    extended = pd.concat([data, *additions], ignore_index=True)
+    return extended, extended_runs, added_rows
 
 
 def baseline_y_at_15min(target_df: pd.DataFrame, fuzzers: List[str], t0_hours: float = MIN_X_HOURS) -> float:
@@ -223,6 +273,12 @@ dedupe_columns = [
 before_dedupe = len(df_filtered)
 df_filtered = df_filtered.drop_duplicates(subset=dedupe_columns, keep="first")
 print(f"Removed {before_dedupe - len(df_filtered)} duplicate rows across overlapping RQ1 files.")
+
+df_filtered, extended_runs, added_rows = forward_fill_run_tails(df_filtered)
+print(
+    f"Forward-filled {extended_runs} runs to the {TRACE_END_SEC // 3600}h endpoint "
+    f"({added_rows} appended sample points)."
+)
 
 # targets = sorted(df_filtered["benchmark"].unique())
 targets = [b for b in benchmark_whitelist if b in df_filtered["benchmark"].unique()]
