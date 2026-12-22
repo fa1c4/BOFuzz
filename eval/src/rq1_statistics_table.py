@@ -6,8 +6,11 @@ Run from BOFuzz/eval/src:
   python rq1_statistics_table.py
 
 Inputs:
-  ../data/merged_report_data.csv
+  ../data/bofuzz_report_data_alpha.csv
+  ../data/bofuzz_report_data_beta.csv
   ../data/baselines_report_data_alpha.csv
+  ../data/baselines_report_data_beta.csv
+  ../data/baselines_report_data_gamma.csv
 
 Outputs:
   ../results/rq1_statistics_table.md
@@ -47,8 +50,10 @@ import pandas as pd
 # =========================
 
 report_data_paths = [
-    "../data/merged_report_data.csv",
+    "../data/bofuzz_report_data_alpha.csv",
+    "../data/bofuzz_report_data_beta.csv",
     "../data/baselines_report_data_alpha.csv",
+    "../data/baselines_report_data_beta.csv",
     "../data/baselines_report_data_gamma.csv",
 ]
 
@@ -304,7 +309,6 @@ def load_report_data(paths: List[str], script_dir: Path) -> pd.DataFrame:
 
     df["fuzzer_norm"] = df["fuzzer"].map(mapping_norm_names)
     df["target"] = df["benchmark"].map(benchmark_display_names)
-    df["_source_id"] = df["source_path"].fillna(df["_input_csv"]).astype(str)
 
     return df
 
@@ -318,10 +322,13 @@ def select_final_coverage_samples(df: pd.DataFrame) -> pd.DataFrame:
     if within_horizon.empty:
         raise SystemExit("No rows are within the configured final-time horizon.")
 
+    # Run identity ignores the source file and the raw fuzzer alias: the five
+    # inputs overlap (the beta BOFuzz file already contains the bobase rows
+    # and parts of the other baselines), and kscheduler_libfuzzer/libfuzzer
+    # are aliases of the same runs (both map to K-Schd).
     candidate_run_cols = [
-        "_source_id",
         "experiment",
-        "fuzzer",
+        "fuzzer_norm",
         "benchmark",
         "trial_id",
         "time_started",
@@ -329,7 +336,7 @@ def select_final_coverage_samples(df: pd.DataFrame) -> pd.DataFrame:
     ]
     run_cols = [col for col in candidate_run_cols if col in within_horizon.columns]
 
-    # Deduplicate exact repeated samples when the same report data is accidentally appended twice.
+    # Deduplicate exact repeated samples across the overlapping input files.
     dedup_cols = run_cols + ["time", "edges_covered"]
     within_horizon = within_horizon.drop_duplicates(subset=dedup_cols)
 
