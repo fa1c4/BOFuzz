@@ -94,3 +94,6 @@ harness
 program
 fuzzer_libpng*
 forkserver_simple
+
+# eval data: only data.zip is versioned, raw csv files are not
+eval/data/*.csv
