@@ -1,12 +1,12 @@
 '''
-script to paint the plot of funafl coverage evaluation resutls
+Plot RQ1 FuzzBench coverage-over-time results for BOFuzz and its baselines.
 need libs:
 numpy
 pandas
 matplotlib
 
 Usage:
-cd eval/src && python rq1_eval_coverage.py
+cd eval/src && python rq1_eval_coverage_charts.py
 '''
 import numpy as np
 import pandas as pd
@@ -40,9 +40,7 @@ fuzzer_whitelist = [
     "funfuzz",
     "libfuzzer",
     "libafl",
-    "libfun",
     "bofuzz",
-    "funafl",
 ]
 ordered_fuzzers = [
     "AFL++",
@@ -73,8 +71,6 @@ mapping_norm_names = {
     "tortoisefuzz": "TortoiseFuzz",
     "funfuzz": "FunFuzz",
     "libafl": "LibAFL",
-    "funafl": "BOFuzz",
-    "libfun": "BOFuzz",
     "bofuzz": "BOFuzz",
 }
 
@@ -94,8 +90,10 @@ benchmark_whitelist = [
 ]
 
 report_data_paths = [
-    "../data/merged_report_data.csv",
+    "../data/bofuzz_report_data_alpha.csv",
+    "../data/bofuzz_report_data_beta.csv",
     "../data/baselines_report_data_alpha.csv",
+    "../data/baselines_report_data_beta.csv",
 ]
 
 MIN_X_HOURS = 0.25   # 15min
@@ -213,6 +211,18 @@ if df_filtered.empty:
     raise SystemExit("No data found for the specified benchmarks!")
 
 df_filtered["fuzzer_norm"] = df_filtered["fuzzer"].map(mapping_norm_names).fillna(df_filtered["fuzzer"])
+
+# The baseline files are overlapping views of rows already present in the
+# combined beta BOFuzz file. Keep one copy of each observation across all four
+# inputs; the unnamed index and the raw fuzzer alias are not part of the
+# observation identity.
+dedupe_columns = [
+    c for c in df_filtered.columns
+    if c not in {"Unnamed: 0", "fuzzer", "data_source", "source_path"}
+]
+before_dedupe = len(df_filtered)
+df_filtered = df_filtered.drop_duplicates(subset=dedupe_columns, keep="first")
+print(f"Removed {before_dedupe - len(df_filtered)} duplicate rows across overlapping RQ1 files.")
 
 # targets = sorted(df_filtered["benchmark"].unique())
 targets = [b for b in benchmark_whitelist if b in df_filtered["benchmark"].unique()]
