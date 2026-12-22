@@ -4,6 +4,7 @@ fuzzers/inprocess/**
 !fuzzers/inprocess/bofuzz/**
 /example/work/
 /eval/results/
+/eval/paper/
 
 # ignore plans
 plans/
