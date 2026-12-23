@@ -3,6 +3,7 @@ pub mod factor;
 pub mod features_map;
 pub mod frontier;
 pub mod frontier_credit_feedback;
+pub mod frontier_snapshot;
 pub mod mask_selection;
 pub mod metadata;
 pub mod runtime_data;
@@ -13,6 +14,7 @@ pub mod weight_refresh;
 pub use accounting_stage::FeaturesAccountingStage;
 pub use factor::FactorParams;
 pub use frontier_credit_feedback::FrontierCreditFeedback;
+pub use frontier_snapshot::{export_snapshot, FrontierSnapshotConfig, FrontierSnapshotStage};
 #[allow(unused_imports)]
 pub use metadata::{
     CoverageDeltaMeta, CoverageProgressMeta, FeatureSchemaFile, FeatureSpec, FeaturesMapMeta,

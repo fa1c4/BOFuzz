@@ -68,8 +68,9 @@ use crate::feature_sched::{
     set_alpha_init, set_explore_time, set_factor_params, set_feat_exists, set_feat_mode,
     set_fuzz_start, set_schema_info, set_tpe_period, validate_committed_vector_dimensions,
     FactorParams, FeatureGlobalsMeta, FeaturesAccountingStage, FeaturesMapMeta, FeaturesMatrixMeta,
-    FrontierCreditFeedback, RuntimeDataExportMeta, SancovFacfgMeta, SancovIndexFeedback,
-    TpeIterationMeta, VecMaskMode, VecMaskRuntimeMeta, WeightComputeMode, WeightComputeModeMeta,
+    FrontierCreditFeedback, FrontierSnapshotConfig, FrontierSnapshotStage, RuntimeDataExportMeta,
+    SancovFacfgMeta, SancovIndexFeedback, TpeIterationMeta, VecMaskMode, VecMaskRuntimeMeta,
+    WeightComputeMode, WeightComputeModeMeta,
 };
 mod custom_monitor;
 use crate::custom_monitor::CustomMonitor;
@@ -97,6 +98,7 @@ struct BofuzzArgs {
     trials_threshold: usize,
     re_tpe_threshold_secs: u64,
     sancov_facfg_path: Option<PathBuf>,
+    frontier_snapshot_secs: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -649,6 +651,13 @@ pub extern "C" fn libafl_main() {
                 .long("sancov-facfg")
                 .help("Path to {target}_sancov_facfg.json")
         )
+        .arg(
+            Arg::new("frontier-snapshot-secs")
+                .long("frontier-snapshot-secs")
+                .value_parser(clap::value_parser!(u64))
+                .default_value("0")
+                .help("If >0, dump the sancov-site frontier (covered/uncovered rows) with per-node static feature vectors and per-window coverage deltas to <output>/frontier_snapshots/ every N seconds (default: 0 = disabled)")
+        )
         .arg(Arg::new("remaining"))
         .try_get_matches()
     {
@@ -799,6 +808,7 @@ pub extern "C" fn libafl_main() {
         trials_threshold: *res.get_one::<usize>("trials-threshold").unwrap(),
         re_tpe_threshold_secs: *res.get_one::<u64>("re-tpe-threshold-secs").unwrap(),
         sancov_facfg_path: res.get_one::<String>("sancov-facfg").map(PathBuf::from),
+        frontier_snapshot_secs: *res.get_one::<u64>("frontier-snapshot-secs").unwrap(),
     };
 
     // Check required artifact paths before the restarting event manager starts.
@@ -1168,12 +1178,15 @@ fn fuzz(
     // 4. Validate feature map against schema if present
     let mut pending_feats: Option<Vec<f64>> = None;
     let mut pending_matrix: Option<std::collections::HashMap<String, Vec<f64>>> = None;
+    // Full canonical (all-schema-feature) matrix, retained for frontier snapshots.
+    let mut snapshot_matrix: Option<std::collections::HashMap<String, Vec<f64>>> = None;
     let has_feats;
 
     if let Some(p) = chosen_path.as_ref() {
         // Validate and canonicalize the feature map in one pass
         match load_and_validate_feature_map(p, &schema, sancov_sites) {
             Ok(canonical_map) => {
+                snapshot_matrix = Some(canonical_map.clone());
                 // Use the canonicalized map directly (no re-reading raw JSON)
                 let runtime_mask = state
                     .metadata_map()
@@ -1391,7 +1404,6 @@ fn fuzz(
         &mut mgr,
         timeout,
     )?;
-
     let tracing = TracingStage::new(InProcessExecutor::with_timeout(
         &mut tracing_harness,
         tuple_list!(cmplog_observer),
@@ -1416,7 +1428,35 @@ fn fuzz(
         TpeStage::new(p, edges_name.clone())
     };
 
-    let mut stages = tuple_list!(calibration, tracing, feat_stage, i2s, power, tpe_stage);
+    // Periodic frontier snapshots (opt-in via --frontier-snapshot-secs). The
+    // output root is the parent of the queue dir.
+    let snapshot_output_root = corpus_dir
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let snapshot_cfg = FrontierSnapshotConfig {
+        interval_secs: bofuzz_args.frontier_snapshot_secs,
+        output_dir: snapshot_output_root.join("frontier_snapshots"),
+        edges_name: edges_name.clone(),
+        feature_names: schema.features.iter().map(|f| f.name.clone()).collect(),
+        full_matrix: if bofuzz_args.frontier_snapshot_secs > 0 {
+            snapshot_matrix.clone().unwrap_or_default()
+        } else {
+            std::collections::HashMap::new()
+        },
+        n_sites: sancov_sites,
+    };
+    let frontier_snapshot_stage = FrontierSnapshotStage::new(snapshot_cfg.clone());
+
+    let mut stages = tuple_list!(
+        calibration,
+        tracing,
+        feat_stage,
+        i2s,
+        power,
+        tpe_stage,
+        frontier_snapshot_stage
+    );
 
     if state.metadata_map().get::<Tokens>().is_none() {
         let mut toks = Tokens::default();
@@ -1460,8 +1500,16 @@ fn fuzz(
 
     let fuzz_result = fuzzer.fuzz_loop(&mut stages, &mut executor, &mut state, &mut mgr);
     let export_result = maybe_export_runtime_data(&mut state, true);
+    // Force a final frontier snapshot so the terminal state is captured even if
+    // the last periodic window had not elapsed.
+    let snapshot_result = if bofuzz_args.frontier_snapshot_secs > 0 {
+        feature_sched::export_snapshot(&mut state, &snapshot_cfg, true)
+    } else {
+        Ok(false)
+    };
     fuzz_result?;
     export_result?;
+    snapshot_result?;
 
     Ok(())
 }

@@ -81,6 +81,17 @@ pub struct CoverageProgressMeta {
     pub last_covered_edges: u64,
 }
 
+/// Bookkeeping for periodic frontier snapshots. Lives in state metadata so the
+/// snapshot cadence and coverage-delta baseline survive crash/restart cycles.
+#[derive(Serialize, Deserialize, SerdeAny, Clone, Debug, Default)]
+pub struct FrontierSnapshotMeta {
+    pub initialized: bool,
+    pub last_snapshot_ms: u64,
+    pub last_covered_sites: u64,
+    pub last_edges: u64,
+    pub next_index: u64,
+}
+
 #[derive(Serialize, Deserialize, SerdeAny, Clone, Debug, Default)]
 pub struct CoverageDeltaMeta {
     pub iteration: u64,
