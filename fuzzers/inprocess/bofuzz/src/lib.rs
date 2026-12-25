@@ -63,14 +63,14 @@ use crate::feature_sched::{
         load_and_validate_schema, parse_vec_mask, CandidateFilePolicy,
     },
     get_features_enabled, get_fuzz_start,
-    mask_selection::mask_to_bitstring,
+    mask_selection::{equal_simplex, mask_to_bitstring},
     runtime_data::maybe_export_runtime_data,
     set_alpha_init, set_explore_time, set_factor_params, set_feat_exists, set_feat_mode,
     set_fuzz_start, set_schema_info, set_tpe_period, validate_committed_vector_dimensions,
     FactorParams, FeatureGlobalsMeta, FeaturesAccountingStage, FeaturesMapMeta, FeaturesMatrixMeta,
-    FrontierCreditFeedback, FrontierSnapshotConfig, FrontierSnapshotStage, RuntimeDataExportMeta,
-    SancovFacfgMeta, SancovIndexFeedback, TpeIterationMeta, VecMaskMode, VecMaskRuntimeMeta,
-    WeightComputeMode, WeightComputeModeMeta,
+    FrontierCreditFeedback, FrontierSnapshotConfig, FrontierSnapshotStage, LearnModeMeta,
+    RuntimeDataExportMeta, SancovFacfgMeta, SancovIndexFeedback, TpeInitSource, TpeIterationMeta,
+    TpePhase, VecMaskMode, VecMaskRuntimeMeta, WeightComputeMode, WeightComputeModeMeta,
 };
 mod custom_monitor;
 use crate::custom_monitor::CustomMonitor;
@@ -83,6 +83,12 @@ extern "C" {
     static __stop___sancov_cntrs: u8;
     static __start___sancov_pcs: usize;
     static __stop___sancov_pcs: usize;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunMode {
+    Cold,
+    Learn,
 }
 
 #[derive(Clone, Debug)]
@@ -99,6 +105,9 @@ struct BofuzzArgs {
     re_tpe_threshold_secs: u64,
     sancov_facfg_path: Option<PathBuf>,
     frontier_snapshot_secs: u64,
+    run_mode: RunMode,
+    learn_threshold: f64,
+    learn_sliding_hours: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -658,6 +667,27 @@ pub extern "C" fn libafl_main() {
                 .default_value("0")
                 .help("If >0, dump the sancov-site frontier (covered/uncovered rows) with per-node static feature vectors and per-window coverage deltas to <output>/frontier_snapshots/ every N seconds (default: 0 = disabled)")
         )
+        .arg(
+            Arg::new("mode")
+                .long("mode")
+                .value_parser(["cold", "learn"])
+                .default_value("cold")
+                .help("Run mode: cold = default BOFuzz behavior with cold-start (Explore) time; learn = observation-only TPE learning from t=0, energy adjustment enabled by coverage-stagnation trigger")
+        )
+        .arg(
+            Arg::new("threshold")
+                .long("threshold")
+                .value_parser(clap::value_parser!(f64))
+                .default_value("0.2")
+                .help("Learn-mode stagnation threshold ratio in [0,1]: trigger when window Δedges < threshold × trailing-hour Δedges prorated to one window (default: 0.2)")
+        )
+        .arg(
+            Arg::new("sliding")
+                .long("sliding")
+                .value_parser(clap::value_parser!(f64))
+                .default_value("4")
+                .help("Learn-mode TPE history sliding window in hours (>0): only trials within this window participate in TPE prediction (default: 4)")
+        )
         .arg(Arg::new("remaining"))
         .try_get_matches()
     {
@@ -796,6 +826,30 @@ pub extern "C" fn libafl_main() {
         use_tanh: res.get_flag("tanh"),
     };
 
+    let run_mode = match res.get_one::<String>("mode").unwrap().as_str() {
+        "learn" => RunMode::Learn,
+        _ => RunMode::Cold,
+    };
+    let learn_threshold = *res.get_one::<f64>("threshold").unwrap();
+    let learn_sliding_hours = *res.get_one::<f64>("sliding").unwrap();
+    if run_mode == RunMode::Learn {
+        if !learn_threshold.is_finite() || !(0.0..=1.0).contains(&learn_threshold) {
+            eprintln!("BOFuzz --threshold error: expected a finite ratio in [0,1], got {learn_threshold}");
+            process::exit(1);
+        }
+        if !learn_sliding_hours.is_finite() || learn_sliding_hours <= 0.0 {
+            eprintln!("BOFuzz --sliding error: expected a finite positive number of hours, got {learn_sliding_hours}");
+            process::exit(1);
+        }
+    } else {
+        if res.value_source("threshold") == Some(ValueSource::CommandLine) {
+            eprintln!("[BOFuzz] warning: --threshold is ignored unless --mode learn is selected");
+        }
+        if res.value_source("sliding") == Some(ValueSource::CommandLine) {
+            eprintln!("[BOFuzz] warning: --sliding is ignored unless --mode learn is selected");
+        }
+    }
+
     let bofuzz_args = BofuzzArgs {
         factor_params: params,
         feat_mode: *res.get_one::<u8>("feat-mode").unwrap(),
@@ -809,7 +863,24 @@ pub extern "C" fn libafl_main() {
         re_tpe_threshold_secs: *res.get_one::<u64>("re-tpe-threshold-secs").unwrap(),
         sancov_facfg_path: res.get_one::<String>("sancov-facfg").map(PathBuf::from),
         frontier_snapshot_secs: *res.get_one::<u64>("frontier-snapshot-secs").unwrap(),
+        run_mode,
+        learn_threshold,
+        learn_sliding_hours,
     };
+
+    if bofuzz_args.run_mode == RunMode::Learn {
+        if bofuzz_args.feat_mode == 0 {
+            eprintln!("BOFuzz --mode learn error: --feat-mode 0 is incompatible with learn (learn requires the feature matrix)");
+            process::exit(1);
+        }
+        if vec_mask_config.mode == VecMaskMode::AutoCredit {
+            eprintln!("BOFuzz --mode learn error: --vec-mask auto-credit is incompatible with learn (use a full or explicit fixed mask)");
+            process::exit(1);
+        }
+        if res.value_source("explore-time-secs") == Some(ValueSource::CommandLine) {
+            eprintln!("[BOFuzz learn] warning: --explore-time-secs is ignored in learn mode (no cold-start phase)");
+        }
+    }
 
     // Check required artifact paths before the restarting event manager starts.
     let features_path = match choose_features_path(
@@ -825,7 +896,8 @@ pub extern "C" fn libafl_main() {
     };
     if features_path.is_some()
         && bofuzz_args.feat_mode != 0
-        && bofuzz_args.weight_compute_mode == WeightComputeMode::Frontier
+        && (bofuzz_args.weight_compute_mode == WeightComputeMode::Frontier
+            || bofuzz_args.run_mode == RunMode::Learn)
     {
         let facfg_path = bofuzz_args
             .sancov_facfg_path
@@ -1139,6 +1211,16 @@ fn fuzz(
         .unwrap()
     });
 
+    // The run mode is locked for the lifetime of an output directory: learn
+    // runs persist LearnModeMeta, cold runs do not.
+    let persisted_learn = state.metadata_map().get::<LearnModeMeta>().is_some();
+    if is_resumed && persisted_learn != (bofuzz_args.run_mode == RunMode::Learn) {
+        return Err(Error::illegal_state(
+            "BOFuzz resume error: --mode differs from persisted run; use a fresh output directory"
+                .to_string(),
+        ));
+    }
+
     // --- Runtime startup order (Section 4.6) ---
 
     let active_features =
@@ -1193,7 +1275,9 @@ fn fuzz(
                     .get::<VecMaskRuntimeMeta>()
                     .cloned()
                     .unwrap_or_default();
-                let candidate_policy = if runtime_mask.mode == VecMaskMode::AutoCredit {
+                let candidate_policy = if runtime_mask.mode == VecMaskMode::AutoCredit
+                    || bofuzz_args.run_mode == RunMode::Learn
+                {
                     CandidateFilePolicy::IgnoreExternalFile
                 } else {
                     CandidateFilePolicy::AllowExternalFile
@@ -1292,7 +1376,8 @@ fn fuzz(
 
     if has_feats
         && bofuzz_args.feat_mode != 0
-        && bofuzz_args.weight_compute_mode == WeightComputeMode::Frontier
+        && (bofuzz_args.weight_compute_mode == WeightComputeMode::Frontier
+            || bofuzz_args.run_mode == RunMode::Learn)
     {
         let facfg_path = bofuzz_args
             .sancov_facfg_path
@@ -1325,6 +1410,37 @@ fn fuzz(
         "[BOFuzz params] explore_time_secs={}, tpe_period_secs={}",
         bofuzz_args.explore_time_secs, bofuzz_args.tpe_period_secs
     );
+
+    if bofuzz_args.run_mode == RunMode::Learn && !is_resumed {
+        // Learn mode: no cold-start phase. The mask is fixed at startup, the
+        // TPE history starts empty, and energy adjustment stays off until the
+        // stagnation trigger. Initial fallback vector is the uniform simplex.
+        let mut runtime = state
+            .metadata_map()
+            .get::<VecMaskRuntimeMeta>()
+            .cloned()
+            .unwrap_or_default();
+        runtime.tpe_init_committed = true;
+        runtime.tpe_init_source = Some(TpeInitSource::LearnMode);
+        runtime.normalized_credit_init_v = equal_simplex(active_dim);
+        state.add_metadata(runtime);
+        state.add_metadata(LearnModeMeta {
+            threshold: bofuzz_args.learn_threshold,
+            sliding_hours: bofuzz_args.learn_sliding_hours,
+            ..Default::default()
+        });
+        let iter_meta = state
+            .metadata_map_mut()
+            .get_or_insert_with::<TpeIterationMeta>(Default::default);
+        iter_meta.phase = TpePhase::Learn;
+        eprintln!(
+            "[BOFuzz learn] mode=learn threshold={:.3} sliding={:.2}h window_secs={} active_dim={} (no cold-start; energy adjustment gated by stagnation trigger)",
+            bofuzz_args.learn_threshold,
+            bofuzz_args.learn_sliding_hours,
+            bofuzz_args.tpe_period_secs,
+            active_dim
+        );
+    }
 
     eprintln!(
         "[BOFuzz params] features_enabled={}, features_map={}, active_dim={}, schema_dim={}",

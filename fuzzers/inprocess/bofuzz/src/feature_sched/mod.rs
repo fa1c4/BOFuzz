@@ -4,6 +4,7 @@ pub mod features_map;
 pub mod frontier;
 pub mod frontier_credit_feedback;
 pub mod frontier_snapshot;
+pub mod learn;
 pub mod mask_selection;
 pub mod metadata;
 pub mod runtime_data;
@@ -18,7 +19,7 @@ pub use frontier_snapshot::{export_snapshot, FrontierSnapshotConfig, FrontierSna
 #[allow(unused_imports)]
 pub use metadata::{
     CoverageDeltaMeta, CoverageProgressMeta, FeatureSchemaFile, FeatureSpec, FeaturesMapMeta,
-    FrontierMeta, RuntimeCreditEntry, RuntimeCreditHistoryMeta, RuntimeCreditMeta,
+    FrontierMeta, LearnModeMeta, RuntimeCreditEntry, RuntimeCreditHistoryMeta, RuntimeCreditMeta,
     RuntimeDataExportMeta, SancovFacfgMeta, SancovIndexesMetadata, TestcaseFeatureWeightMeta,
     TpeInitSource, TpeIterationMeta, TpePhase, VecMaskMode, VecMaskRuntimeMeta, WeightComputeMode,
     WeightComputeModeMeta,

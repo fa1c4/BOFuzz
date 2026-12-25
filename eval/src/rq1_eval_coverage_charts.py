@@ -262,10 +262,8 @@ if df_filtered.empty:
 
 df_filtered["fuzzer_norm"] = df_filtered["fuzzer"].map(mapping_norm_names).fillna(df_filtered["fuzzer"])
 
-# The baseline files are overlapping views of rows already present in the
-# combined beta BOFuzz file. Keep one copy of each observation across all four
-# inputs; the unnamed index and the raw fuzzer alias are not part of the
-# observation identity.
+# Keep one copy of each observation; the unnamed index and the raw fuzzer
+# alias are not part of the observation identity.
 dedupe_columns = [
     c for c in df_filtered.columns
     if c not in {"Unnamed: 0", "fuzzer", "data_source", "source_path"}

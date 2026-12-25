@@ -1,5 +1,5 @@
 '''
-Plot the RQ3 component-ablation bar chart (paper Fig. 3) from CSV data.
+Plot the RQ3 component-ablation bar chart (paper Fig. 3).
 
 Usage:
   python src/bofuzz_ablation_histogram.py
@@ -8,16 +8,11 @@ Input:
   ../data/bofuzz_ablation_study.csv
     One row per target; columns BOFuzz, BOFuzz-Inst, BOFuzz-Struct,
     BOFuzz-Random, BOFuzz-Mean, BOFuzz-Fixed, LibAFL hold mean 24h edge
-    coverage. The variant/LibAFL values were recovered from Fig. 3 of the
-    paper (raw pilot data lost); the BOFuzz column was recomputed from
-    bofuzz_report_data_{alpha,beta}.csv.
+    coverage.
 
 Outputs:
   ../results/bofuzz_ablation_histogram.svg
   ../results/bofuzz_ablation_histogram.pdf
-
-CSV-based replacement for bofuzz_ablation_histogram_frommd.py; the figure
-layout and styling are unchanged.
 '''
 from __future__ import annotations
 

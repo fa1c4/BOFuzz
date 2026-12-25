@@ -24,7 +24,7 @@ from matplotlib.patches import Rectangle
 FEATURES = [f"I{i}" for i in range(8)] + [f"S{i}" for i in range(8)]
 DISPLAY_FEATURES = [f"I{i:01d}" for i in range(8)] + [f"S{i:01d}" for i in range(8)]
 
-# Historical seven-feature Gini ablation; BOFuzz now defaults to all 16 features.
+# Features whose tick labels are rendered in bold.
 HISTORICAL_GINI_SELECTED_FEATURES = {"I1", "I4", "I5", "I6", "S5", "S6", "S7"}
 
 TARGET_DISPLAY_NAMES = {

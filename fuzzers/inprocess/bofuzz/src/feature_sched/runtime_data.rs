@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::mask_selection::mask_to_bitstring;
 use super::metadata::{
-    ExploreCreditEntry, ExploreCreditHistoryMeta, ExploreCreditMeta, FeatureSpec,
+    ExploreCreditEntry, ExploreCreditHistoryMeta, ExploreCreditMeta, FeatureSpec, LearnModeMeta,
     RuntimeCreditEntry, RuntimeCreditHistoryMeta, RuntimeCreditMeta, RuntimeDataExportMeta,
     TpeHistoryMeta, TpeInitSource, TpeIterationMeta, TpePhase, VecMaskMode, VecMaskRuntimeMeta,
 };
@@ -26,6 +26,22 @@ pub struct RuntimeDataFile {
     pub explore: ExploreCreditExport,
     pub runtime: RuntimeCreditExport,
     pub tpe: TpeExport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub learn: Option<LearnExport>,
+}
+
+/// Minimal learn-mode section; absent (not serialized) in cold runs.
+#[derive(Serialize)]
+pub struct LearnExport {
+    pub mode: &'static str,
+    pub threshold: f64,
+    pub sliding_hours: f64,
+    pub triggered: bool,
+    pub trigger_ms: u64,
+    pub trigger_iteration: u64,
+    pub window_index: u64,
+    pub next_iteration: u64,
+    pub history_start: usize,
 }
 
 #[derive(Serialize)]
@@ -168,6 +184,24 @@ fn build_runtime_data<S: HasMetadata>(state: &S) -> RuntimeDataFile {
                 .unwrap_or_default(),
             phase: tpe_iter.phase,
         },
+        learn: state
+            .metadata_map()
+            .get::<LearnModeMeta>()
+            .map(|learn_meta| LearnExport {
+                mode: "learn",
+                threshold: learn_meta.threshold,
+                sliding_hours: learn_meta.sliding_hours,
+                triggered: learn_meta.triggered,
+                trigger_ms: learn_meta.trigger_ms,
+                trigger_iteration: learn_meta.trigger_iteration,
+                window_index: learn_meta.window_index,
+                next_iteration: learn_meta.next_iteration,
+                history_start: state
+                    .metadata_map()
+                    .get::<TpeHistoryMeta>()
+                    .map(|h| h.history_start)
+                    .unwrap_or(0),
+            }),
     }
 }
 

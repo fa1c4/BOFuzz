@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Regenerate eval/results/gini_statistics_table.md and refresh
-eval/statistics/*_statistics.json from the re-extracted benchs outputs."""
+eval/statistics/*_statistics.json."""
 import json
 import shutil
 from pathlib import Path

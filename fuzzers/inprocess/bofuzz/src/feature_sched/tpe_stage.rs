@@ -17,13 +17,15 @@ use libafl_bolts::current_time;
 use libafl_bolts::rands::StdRand;
 
 use super::features_map::{apply_v_to_features, install_committed_runtime_mask};
+use super::learn;
 use super::mask_selection::{
     equal_simplex, mask_to_bitstring, normalize_credit_or_equal_simplex, project_vector_by_mask,
     select_positive_credit_top_k_mask,
 };
 use super::metadata::{
-    FeatureSchemaFile, FeaturesMapMeta, TpeInitSource, TpeIterationMeta, TpePhase, VecMaskMode,
-    VecMaskRuntimeMeta, WeightComputeMode, WeightComputeModeMeta,
+    FeatureSchemaFile, FeaturesMapMeta, FeaturesMatrixMeta, FrontierMeta, LearnModeMeta,
+    TpeInitSource, TpeIterationMeta, TpePhase, VecMaskMode, VecMaskRuntimeMeta, WeightComputeMode,
+    WeightComputeModeMeta,
 };
 use super::tpe::{TpeOptimizer, TpeParams};
 use super::weight_refresh::{
@@ -181,6 +183,21 @@ impl TpeStage {
                     dirty: true,
                 });
                 set_features_active(state, true);
+
+                // Learn mode: the observation window rides the active-window
+                // clock; snapshot f_next at each published window start.
+                if state.metadata_map().get::<LearnModeMeta>().is_some() {
+                    let snapshot = state
+                        .metadata_map()
+                        .get::<FrontierMeta>()
+                        .map(|m| m.f_next.clone())
+                        .unwrap_or_default();
+                    let learn_meta = state
+                        .metadata_map_mut()
+                        .get_or_insert_with::<LearnModeMeta>(Default::default);
+                    learn_meta.f_next_snapshot = snapshot;
+                    learn_meta.window_newly_covered.clear();
+                }
 
                 let now = Self::now_ms();
                 let edges = self.current_edges(state);
@@ -517,6 +534,433 @@ impl TpeStage {
             },
         )
     }
+
+    // ---------------- learn mode ----------------
+
+    fn perform_learn<S, EM>(&mut self, state: &mut S, mgr: &mut EM) -> Result<(), Error>
+    where
+        S: HasCorpus<BytesInput> + HasMetadata + HasNamedMetadata,
+        EM: EventFirer<BytesInput, S>,
+    {
+        if self.phase(state) == TpePhase::PendingRecompute && self.pending_worker.is_none() {
+            if get_current_weight_vec(state).is_empty() {
+                self.set_phase(state, TpePhase::Learn);
+            } else {
+                self.set_phase(state, TpePhase::ActiveWindow);
+            }
+        }
+        match self.phase(state) {
+            TpePhase::Learn | TpePhase::Explore => {
+                self.set_phase(state, TpePhase::Learn);
+                self.learn_window_tick(state, mgr)
+            }
+            TpePhase::PendingRecompute => {
+                let published = self.poll_pending(state)?;
+                if published {
+                    self.report(
+                        state,
+                        mgr,
+                        "mode=learn, phase=ActiveWindow, msg=published feature weights and invalidated alias table".to_string(),
+                    )?;
+                }
+                Ok(())
+            }
+            TpePhase::ActiveWindow => self.learn_active_tick(state, mgr),
+            TpePhase::LockedBest => self.learn_locked_tick(state, mgr),
+        }
+    }
+
+    /// Observation vector for the closing window: mean static features of
+    /// (window-start f_next ∩ window flips); when that set is empty, fall
+    /// back to the mean over the window-end covered frontier f_prev; when
+    /// f_prev is empty too, no trial is recorded for this window.
+    fn observation_vector<S: HasMetadata>(&self, state: &S, obs_nodes: &[usize]) -> Option<Vec<f64>> {
+        let names = get_active_feature_names(state);
+        let matrix = state.metadata_map().get::<FeaturesMatrixMeta>()?;
+        if let Some(v) = learn::mean_feature_simplex(&matrix.matrix, &names, obs_nodes) {
+            return Some(v);
+        }
+        let f_prev: Vec<usize> = state
+            .metadata_map()
+            .get::<FrontierMeta>()
+            .map(|m| {
+                m.f_prev
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &b)| b.then_some(i))
+                    .collect()
+            })
+            .unwrap_or_default();
+        learn::mean_feature_simplex(&matrix.matrix, &names, &f_prev)
+    }
+
+    /// Trigger-time vector: KDE prediction over the sliding-window history,
+    /// falling back to the best-reward trial in the window, then to uniform.
+    fn trigger_vector<S: HasMetadata>(&mut self, state: &S) -> Vec<f64> {
+        if let Some(v) = self.opt.kde_best_candidate(&mut self.rng) {
+            return v;
+        }
+        if let Some(v) = self.opt.best_by_reward() {
+            return v;
+        }
+        equal_simplex(get_active_dim(state))
+    }
+
+    fn learn_status_text<S: HasMetadata + HasNamedMetadata + HasCorpus<BytesInput>>(
+        &self,
+        state: &S,
+        learn_meta: &LearnModeMeta,
+        now_ms: u64,
+    ) -> String {
+        let hour_sum = learn::hour_delta_sum(&learn_meta.hour_buffer, now_ms);
+        let last_win_delta = learn_meta.hour_buffer.last().map(|&(_, d)| d).unwrap_or(0);
+        let period_secs = self.opt.params.period.as_secs();
+        let rate_limit =
+            learn_meta.threshold * hour_sum as f64 * (period_secs as f64 / 3600.0);
+        let current_v = get_current_weight_vec(state);
+        let v_str = current_v
+            .iter()
+            .map(|x| format!("{:.4}", x))
+            .collect::<Vec<_>>()
+            .join(",");
+        let trials_len = self.opt.state.read().unwrap().trials.len();
+        let ptr = self.opt.state.read().unwrap().history_start;
+        format!(
+            "mode=learn, phase={:?}, window={}, triggered={}, trigger_ms={}, threshold={:.3}, sliding={:.2}h, ptr={}, trials={}, next_iteration={}, hour_sum={}, last_win_delta={}, rate_limit={:.2}, edges={}, corpus={}, active_dim={}, v=[{}]",
+            self.phase(state),
+            learn_meta.window_index,
+            learn_meta.triggered,
+            learn_meta.trigger_ms,
+            learn_meta.threshold,
+            learn_meta.sliding_hours,
+            ptr,
+            trials_len,
+            learn_meta.next_iteration,
+            hour_sum,
+            last_win_delta,
+            rate_limit,
+            self.current_edges(state),
+            state.corpus().count(),
+            get_active_dim(state),
+            v_str,
+        )
+    }
+
+    fn report_learn_trials<S, EM>(
+        &self,
+        state: &mut S,
+        mgr: &mut EM,
+        learn_meta: &LearnModeMeta,
+    ) -> Result<(), Error>
+    where
+        S: HasCorpus<BytesInput> + HasMetadata,
+        EM: EventFirer<BytesInput, S>,
+    {
+        let (count, ptr) = {
+            let s = self.opt.state.read().unwrap();
+            (s.trials.len(), s.history_start)
+        };
+        let header = format!(
+            "[tpe-trials] count={} mode=learn phase={:?} window={} triggered={} trigger_iteration={} ptr={} sliding={:.2}h threshold={:.3}",
+            count,
+            self.phase(state),
+            learn_meta.window_index,
+            learn_meta.triggered,
+            learn_meta.trigger_iteration,
+            ptr,
+            learn_meta.sliding_hours,
+            learn_meta.threshold,
+        );
+        mgr.fire(
+            state,
+            Event::UpdateUserStats {
+                name: "tpe-trials".into(),
+                value: UserStats::new(
+                    UserStatsValue::String(self.opt.snapshot_trials_text_with_header(&header).into()),
+                    AggregatorOps::None,
+                ),
+                phantom: core::marker::PhantomData,
+            },
+        )
+    }
+
+    /// Reset the learn observation accumulator to the current frontier.
+    fn reset_learn_observation<S: HasMetadata>(&self, state: &mut S) {
+        let snapshot = state
+            .metadata_map()
+            .get::<FrontierMeta>()
+            .map(|m| m.f_next.clone())
+            .unwrap_or_default();
+        let learn_meta = state
+            .metadata_map_mut()
+            .get_or_insert_with::<LearnModeMeta>(Default::default);
+        learn_meta.f_next_snapshot = snapshot;
+        learn_meta.window_newly_covered.clear();
+    }
+
+    /// Pre-trigger learn window: observe, record, evaluate stagnation.
+    fn learn_window_tick<S, EM>(&mut self, state: &mut S, mgr: &mut EM) -> Result<(), Error>
+    where
+        S: HasCorpus<BytesInput> + HasMetadata + HasNamedMetadata,
+        EM: EventFirer<BytesInput, S>,
+    {
+        let now = Self::now_ms();
+        let period_ms = self.opt.params.period.as_millis() as u64;
+        let mut learn_meta = state
+            .metadata_map()
+            .get::<LearnModeMeta>()
+            .cloned()
+            .unwrap_or_default();
+
+        if learn_meta.window_start_ms == 0 {
+            // First perform (after seed import): open the first window.
+            learn_meta.window_start_ms = now;
+            learn_meta.window_start_edges = self.current_edges(state);
+            state.add_metadata(learn_meta);
+            self.reset_learn_observation(state);
+            maybe_export_runtime_data(state, false)?;
+            return Ok(());
+        }
+
+        if now.saturating_sub(learn_meta.window_start_ms) < period_ms {
+            maybe_export_runtime_data(state, false)?;
+            if now.saturating_sub(self.last_explore_report_ms) > 30_000 {
+                self.last_explore_report_ms = now;
+                let text = self.learn_status_text(state, &learn_meta, now);
+                self.report(state, mgr, text)?;
+            }
+            return Ok(());
+        }
+
+        // Close the learn window.
+        let current_edges = self.current_edges(state);
+        let win_delta = current_edges.saturating_sub(learn_meta.window_start_edges);
+        let start_ms = learn_meta.window_start_ms;
+        let obs_nodes =
+            learn::observation_nodes(&learn_meta.f_next_snapshot, &learn_meta.window_newly_covered);
+        let obs_vec = self.observation_vector(state, &obs_nodes);
+        let mut obs_iteration = 0;
+        if let Some(v) = obs_vec {
+            obs_iteration = learn_meta.next_iteration;
+            self.opt.append_learn_trial(
+                obs_iteration,
+                &v,
+                win_delta as f64,
+                start_ms,
+                now,
+            );
+            learn_meta.next_iteration += 1;
+        }
+
+        // Stagnation check uses completed windows only (current delta is
+        // pushed into the hour buffer afterwards).
+        learn::prune_hour_buffer(&mut learn_meta.hour_buffer, now);
+        let hour_sum = learn::hour_delta_sum(&learn_meta.hour_buffer, now);
+        let elapsed = now.saturating_sub(get_fuzz_start(state));
+        let trigger = learn::stagnation_triggered(
+            elapsed,
+            hour_sum,
+            win_delta,
+            learn_meta.threshold,
+            self.opt.params.period.as_secs(),
+        );
+        learn_meta.hour_buffer.push((now, win_delta));
+        learn_meta.window_index += 1;
+        self.opt.advance_sliding_pointer(now, learn_meta.sliding_hours);
+
+        let triggered_now = trigger && !learn_meta.triggered;
+        if triggered_now {
+            learn_meta.triggered = true;
+            learn_meta.trigger_ms = now;
+            learn_meta.trigger_iteration = obs_iteration;
+        }
+        state.add_metadata(learn_meta.clone());
+        self.opt.persist_to_meta(state);
+        maybe_export_runtime_data(state, true)?;
+        self.report_learn_trials(state, mgr, &learn_meta)?;
+        let text = self.learn_status_text(state, &learn_meta, now);
+        self.report(state, mgr, text)?;
+
+        if triggered_now {
+            let next = self.trigger_vector(state);
+            self.start_pending_recompute(state, next)?;
+        } else {
+            let meta = state
+                .metadata_map_mut()
+                .get_or_insert_with::<LearnModeMeta>(Default::default);
+            meta.window_start_ms = now;
+            meta.window_start_edges = current_edges;
+            self.reset_learn_observation(state);
+        }
+        Ok(())
+    }
+
+    /// Post-trigger active window: record the observation trial first, then
+    /// the applied-vector trial (same window reward), then predict the next.
+    fn learn_active_tick<S, EM>(&mut self, state: &mut S, mgr: &mut EM) -> Result<(), Error>
+    where
+        S: HasCorpus<BytesInput> + HasMetadata + HasNamedMetadata,
+        EM: EventFirer<BytesInput, S>,
+    {
+        let now = Self::now_ms();
+        let mut meta = state
+            .metadata_map()
+            .get::<TpeIterationMeta>()
+            .cloned()
+            .unwrap_or_default();
+        let Some(start_ms) = meta.active_start_ms else {
+            return Ok(());
+        };
+        if now.saturating_sub(start_ms) < self.opt.params.period.as_millis() as u64 {
+            return Ok(());
+        }
+
+        let current_edges = self.current_edges(state);
+        let start_edges = meta.active_start_edges.unwrap_or(current_edges);
+        let reward = current_edges.saturating_sub(start_edges) as f64;
+        let mut learn_meta = state
+            .metadata_map()
+            .get::<LearnModeMeta>()
+            .cloned()
+            .unwrap_or_default();
+
+        // Observation pair (frontier mean vector), then applied pair.
+        let obs_nodes =
+            learn::observation_nodes(&learn_meta.f_next_snapshot, &learn_meta.window_newly_covered);
+        if let Some(v) = self.observation_vector(state, &obs_nodes) {
+            self.opt.append_learn_trial(
+                learn_meta.next_iteration,
+                &v,
+                reward,
+                start_ms,
+                now,
+            );
+            learn_meta.next_iteration += 1;
+        }
+        let last_vec = get_current_weight_vec(state);
+        if !last_vec.is_empty() {
+            self.opt.append_learn_trial(
+                learn_meta.next_iteration,
+                &last_vec,
+                reward,
+                start_ms,
+                now,
+            );
+            learn_meta.next_iteration += 1;
+        }
+
+        if reward > 0.0 {
+            meta.last_new_edges_ms = Some(now);
+        }
+        learn::prune_hour_buffer(&mut learn_meta.hour_buffer, now);
+        learn_meta.hour_buffer.push((now, reward as u64));
+        self.opt.advance_sliding_pointer(now, learn_meta.sliding_hours);
+        state.add_metadata(meta);
+        state.add_metadata(learn_meta.clone());
+
+        if let Some(next) = self.opt.suggest_next(state, &mut self.rng) {
+            self.start_pending_recompute(state, next)?;
+        } else {
+            self.opt.lock_best();
+            self.set_phase(state, TpePhase::LockedBest);
+        }
+        self.opt.persist_to_meta(state);
+        maybe_export_runtime_data(state, true)?;
+        self.report_learn_trials(state, mgr, &learn_meta)?;
+        let text = self.learn_status_text(state, &learn_meta, now);
+        self.report(state, mgr, text)?;
+        Ok(())
+    }
+
+    /// Post-trigger LockedBest: the locked (currently applied) vector stays
+    /// in effect; each period still emits the observation + applied pair.
+    /// Inverse re-TPE after the no-new-edge threshold, as in cold mode.
+    fn learn_locked_tick<S, EM>(&mut self, state: &mut S, mgr: &mut EM) -> Result<(), Error>
+    where
+        S: HasCorpus<BytesInput> + HasMetadata + HasNamedMetadata,
+        EM: EventFirer<BytesInput, S>,
+    {
+        let now = Self::now_ms();
+        let current_edges = self.current_edges(state);
+        let mut meta = state
+            .metadata_map()
+            .get::<TpeIterationMeta>()
+            .cloned()
+            .unwrap_or_default();
+        let mut learn_meta = state
+            .metadata_map()
+            .get::<LearnModeMeta>()
+            .cloned()
+            .unwrap_or_default();
+
+        if let Some(start_ms) = meta.active_start_ms {
+            if now.saturating_sub(start_ms) >= self.opt.params.period.as_millis() as u64 {
+                let start_edges = meta.active_start_edges.unwrap_or(current_edges);
+                let reward = current_edges.saturating_sub(start_edges) as f64;
+                let obs_nodes = learn::observation_nodes(
+                    &learn_meta.f_next_snapshot,
+                    &learn_meta.window_newly_covered,
+                );
+                if let Some(v) = self.observation_vector(state, &obs_nodes) {
+                    self.opt.append_learn_trial(
+                        learn_meta.next_iteration,
+                        &v,
+                        reward,
+                        start_ms,
+                        now,
+                    );
+                    learn_meta.next_iteration += 1;
+                }
+                let locked_vec = get_current_weight_vec(state);
+                if !locked_vec.is_empty() {
+                    self.opt.append_learn_trial(
+                        learn_meta.next_iteration,
+                        &locked_vec,
+                        reward,
+                        start_ms,
+                        now,
+                    );
+                    learn_meta.next_iteration += 1;
+                }
+                if reward > 0.0 {
+                    meta.last_new_edges_ms = Some(now);
+                }
+                learn::prune_hour_buffer(&mut learn_meta.hour_buffer, now);
+                learn_meta.hour_buffer.push((now, reward as u64));
+                self.opt.advance_sliding_pointer(now, learn_meta.sliding_hours);
+                meta.active_start_ms = Some(now);
+                meta.active_start_edges = Some(current_edges);
+                state.add_metadata(meta.clone());
+                state.add_metadata(learn_meta.clone());
+                self.reset_learn_observation(state);
+                self.opt.persist_to_meta(state);
+                maybe_export_runtime_data(state, true)?;
+                self.report_learn_trials(state, mgr, &learn_meta)?;
+                let text = self.learn_status_text(state, &learn_meta, now);
+                self.report(state, mgr, text)?;
+            }
+        }
+
+        let start_edges = meta.active_start_edges.unwrap_or(current_edges);
+        if current_edges > start_edges {
+            meta.active_start_edges = Some(current_edges);
+            meta.last_new_edges_ms = Some(now);
+            state.add_metadata(meta);
+            return Ok(());
+        }
+        let last_new = meta
+            .last_new_edges_ms
+            .or(meta.active_start_ms)
+            .unwrap_or(now);
+        if now.saturating_sub(last_new) >= self.opt.params.re_tpe_threshold.as_millis() as u64 {
+            self.opt.enqueue_inverse_candidates(state, &mut self.rng);
+            maybe_export_runtime_data(state, true)?;
+            if let Some(next) = self.opt.suggest_next(state, &mut self.rng) {
+                self.start_pending_recompute(state, next)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<E, EM, S, Z> Stage<E, EM, S, Z> for TpeStage
@@ -537,6 +981,10 @@ where
         }
 
         self.opt.restore_once(state);
+
+        if state.metadata_map().get::<LearnModeMeta>().is_some() {
+            return self.perform_learn(state, mgr);
+        }
 
         if self.phase(state) == TpePhase::PendingRecompute && self.pending_worker.is_none() {
             if get_current_weight_vec(state).is_empty() {
@@ -704,6 +1152,9 @@ where
                     }
                 }
             }
+            // Unreachable in cold mode (learn runs are routed to perform_learn
+            // and cross-mode resumes are rejected); defensive no-op.
+            TpePhase::Learn => {}
         }
 
         Ok(())

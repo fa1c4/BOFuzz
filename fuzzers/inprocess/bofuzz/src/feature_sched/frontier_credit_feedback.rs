@@ -15,8 +15,8 @@ use super::features_map::EPS;
 use super::frontier::{local_frontier_nodes, update_frontier_meta};
 use super::metadata::{
     CoverageDeltaMeta, ExploreCreditEntry, ExploreCreditHistoryMeta, ExploreCreditMeta,
-    FeaturesMatrixMeta, RuntimeCreditEntry, RuntimeCreditHistoryMeta, RuntimeCreditMeta,
-    SancovFacfgMeta, SancovIndexesMetadata, TpeIterationMeta, TpePhase,
+    FeaturesMatrixMeta, FrontierMeta, LearnModeMeta, RuntimeCreditEntry, RuntimeCreditHistoryMeta,
+    RuntimeCreditMeta, SancovFacfgMeta, SancovIndexesMetadata, TpeIterationMeta, TpePhase,
 };
 use crate::feature_sched::get_active_feature_names;
 
@@ -86,6 +86,27 @@ where
             .unwrap_or_default();
         if delta.newly_covered_sancov.is_empty() {
             return Ok(());
+        }
+
+        // Learn mode: accumulate this window's uncovered->covered flips for
+        // the observation-vector computation at the window boundary.
+        if state.metadata_map().get::<LearnModeMeta>().is_some() {
+            let covered = state
+                .metadata_map()
+                .get::<FrontierMeta>()
+                .map(|m| m.covered.clone())
+                .unwrap_or_default();
+            let fresh: Vec<usize> = delta
+                .newly_covered_sancov
+                .iter()
+                .copied()
+                .filter(|&i| !covered.get(i).copied().unwrap_or(false))
+                .collect();
+            if !fresh.is_empty() {
+                if let Some(learn_meta) = state.metadata_map_mut().get_mut::<LearnModeMeta>() {
+                    learn_meta.window_newly_covered.extend(fresh);
+                }
+            }
         }
 
         let testcase_covered = testcase

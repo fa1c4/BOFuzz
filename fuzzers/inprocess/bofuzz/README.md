@@ -91,6 +91,47 @@ is fatal unless `--feat-mode 0` explicitly requests cold fuzzing.
 
 BOFuzz writes `<output_root>/runtime_data.json` atomically. The file records mask policy, selected features, initialization source, Explore credits, post-Explore runtime credits, and TPE history with separate coordinate feature names for each vector space.
 
+## Run Modes (`--mode`)
+
+| Mode | Behavior |
+|---|---|
+| `cold` (default) | Existing BOFuzz behavior, including the cold-start (Explore) phase controlled by `--explore-time-secs`. |
+| `learn` | Observation-only TPE learning from t=0 (no cold-start). Energy adjustment is enabled by a coverage-stagnation trigger and stays on for the rest of the run. |
+
+Learn-mode options (ignored with a warning in `cold` mode):
+
+| Option | Default | Description |
+|---|---|---|
+| `--threshold` | `0.2` | Stagnation ratio in [0,1]. At each window boundary (after ≥1h of run time), trigger when `window Δedges < threshold × trailing-hour Δedges × window/3600`. Zero window delta also triggers when the hour sum is zero or the threshold is zero. |
+| `--sliding` | `4` | TPE history sliding window in hours (>0). Only trials whose window ended within this window participate in TPE prediction; older trials are kept but excluded via a start-index pointer. |
+
+Learn-mode semantics:
+
+- Windows reuse `--tpe-period-secs` (default 600s). Each window records an
+  observation trial: the per-dimension arithmetic mean of the static features
+  of the nodes that were in the uncovered frontier `f_next` at the window start
+  and became covered during the window, normalized to a simplex, paired with
+  the window's Δedges reward. If that set is empty, the mean over the
+  window-end covered frontier `f_prev` is used; if `f_prev` is empty too, no
+  trial is recorded for the window.
+- Before the trigger, TPE only learns: no weight recompute is published and
+  the energy factor stays 1 (plain LibAFL scheduling).
+- At the trigger boundary the next vector is predicted by KDE TPE over the
+  sliding-window history (fallback: best-reward trial vector, then uniform
+  `1/n`), published, and energy adjustment begins. The trigger is one-way.
+- After the trigger, every window records two trials with the same reward:
+  first the observation (frontier-mean) trial, then the applied-vector trial.
+  Trial iterations are monotonic across the whole run. LockedBest/re-TPE
+  behave as in cold mode, and observation recording never stops.
+- Learn mode requires the feature map and the sancov FACFG regardless of
+  `--weight-compute`, forbids `--feat-mode 0` and `--vec-mask auto-credit`,
+  and ignores external candidate files. The run mode is locked per output
+  directory: resuming with a different `--mode` is rejected.
+- Logs: every window boundary dumps the full TPE history via `[tpe-trials]`
+  (trial line format unchanged); `[BOFuzz tpe-info]` lines carry
+  `mode=learn` context (phase, window, trigger, pointer, hourly rate).
+  `runtime_data.json` gains a `learn` section.
+
 ## CLI Options
 
 | Option | Default | Description |

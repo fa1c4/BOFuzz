@@ -138,7 +138,7 @@ def draw_panel(ax: plt.Axes, df: pd.DataFrame, targets: list[str]) -> None:
     ax.set_xticklabels(targets, fontweight="bold")
     ax.set_xlim(-0.55, len(targets) - 0.45)
 
-    # Each subplot uses its own y-axis range, matching the supplied figure.
+    # Each subplot uses its own y-axis range.
     panel_df = df[df.index.get_level_values("target").isin(targets)]
     ymin = float(panel_df["lower_whisker"].min())
     ymax = float(panel_df["upper_whisker"].max())

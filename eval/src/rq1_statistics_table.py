@@ -322,10 +322,9 @@ def select_final_coverage_samples(df: pd.DataFrame) -> pd.DataFrame:
     if within_horizon.empty:
         raise SystemExit("No rows are within the configured final-time horizon.")
 
-    # Run identity ignores the source file and the raw fuzzer alias: the five
-    # inputs overlap (the beta BOFuzz file already contains the bobase rows
-    # and parts of the other baselines), and kscheduler_libfuzzer/libfuzzer
-    # are aliases of the same runs (both map to K-Schd).
+    # Run identity ignores the source file and the raw fuzzer alias;
+    # kscheduler_libfuzzer/libfuzzer are aliases of the same runs (both map
+    # to K-Schd).
     candidate_run_cols = [
         "experiment",
         "fuzzer_norm",

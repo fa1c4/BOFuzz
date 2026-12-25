@@ -32,7 +32,7 @@ DEFAULT_PDF = ROOT / "results/alpha_tuning_fig.pdf"
 # Reduce the previous half-reference width by 5%; keep the height unchanged.
 FIGURE_SIZE = (5.2 * 0.95, 3.35 * 0.80)
 
-# Keep the target order from the reference coverage plot.
+# Fixed target order.
 TARGETS = {
     "freetype2": "freetype2_ftfuzzer",
     "curl": "curl_curl_fuzzer_http",

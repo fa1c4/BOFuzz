@@ -59,6 +59,16 @@ pub struct TpeState {
     pub lock_best: bool,
     pub best_fixed: Vec<f64>,
     pub restored_once: bool,
+    /// Learn-mode sliding-window start index into `trials`. Stays 0 in cold
+    /// mode, so cold behavior is unchanged.
+    pub history_start: usize,
+}
+
+/// Trials at or after the sliding-window pointer. In cold mode the pointer
+/// is 0, i.e. the full history.
+fn active_trials(s: &TpeState) -> &[TpeTrial] {
+    let start = s.history_start.min(s.trials.len());
+    &s.trials[start..]
 }
 
 fn now_epoch_ms() -> u64 {
@@ -260,8 +270,9 @@ impl TpeOptimizer {
             s.trials.clear();
             for (i, (v, r, ts)) in meta.trials.iter().enumerate() {
                 if let Ok(simplex) = normalize_simplex_eps(v) {
+                    let iteration = meta.iterations.get(i).copied().unwrap_or(i as u64);
                     s.trials.push(TpeTrial {
-                        iteration: i as u64,
+                        iteration,
                         vector: simplex,
                         reward: *r,
                         active_start_ms: *ts,
@@ -270,6 +281,7 @@ impl TpeOptimizer {
                 }
             }
             s.last_vec = normalize_simplex_eps(&meta.last_vec).unwrap_or_default();
+            s.history_start = meta.history_start.min(s.trials.len());
         }
     }
 
@@ -348,6 +360,50 @@ impl TpeOptimizer {
         if s.trials.len() > MAX_TRIALS {
             let drop_n = s.trials.len() - MAX_TRIALS;
             s.trials.drain(0..drop_n);
+            s.history_start = s.history_start.saturating_sub(drop_n);
+        }
+    }
+
+    /// Append a learn-mode trial without the cold-mode merge/dedup logic.
+    /// Each window boundary writes its trial(s) exactly once with a unique
+    /// monotonic iteration, so observation/applied pairs stay distinct.
+    pub fn append_learn_trial(
+        &self,
+        iteration: u64,
+        vector: &[f64],
+        reward: f64,
+        active_start_ms: u64,
+        active_end_ms: u64,
+    ) {
+        let Ok(vector) = normalize_simplex_eps(vector) else {
+            return;
+        };
+        let mut s = self.state.write().unwrap();
+        s.trials.push(TpeTrial {
+            iteration,
+            vector,
+            reward,
+            active_start_ms,
+            active_end_ms,
+        });
+        if s.trials.len() > MAX_TRIALS {
+            let drop_n = s.trials.len() - MAX_TRIALS;
+            s.trials.drain(0..drop_n);
+            s.history_start = s.history_start.saturating_sub(drop_n);
+        }
+    }
+
+    /// Advance the learn-mode sliding-window pointer so that only trials
+    /// with `active_end_ms >= now - sliding_hours` participate in prediction.
+    /// Expired entries are kept in the history, never deleted.
+    pub fn advance_sliding_pointer(&self, now_ms: u64, sliding_hours: f64) {
+        let sliding_ms = (sliding_hours.max(0.0) * 3_600_000.0) as u64;
+        let cutoff = now_ms.saturating_sub(sliding_ms);
+        let mut s = self.state.write().unwrap();
+        while s.history_start < s.trials.len()
+            && s.trials[s.history_start].active_end_ms < cutoff
+        {
+            s.history_start += 1;
         }
     }
 
@@ -397,11 +453,7 @@ impl TpeOptimizer {
     }
 
     pub fn next_untried_from_pool<S: HasMetadata>(&self, state: &mut S) -> Option<Vec<f64>> {
-        let hist = self
-            .state
-            .read()
-            .unwrap()
-            .trials
+        let hist = active_trials(&self.state.read().unwrap())
             .iter()
             .map(|t| t.vector.clone())
             .collect::<Vec<_>>();
@@ -460,9 +512,24 @@ impl TpeOptimizer {
             return Some(v);
         }
 
-        let Some((good, bad)) = self.split_good_bad() else {
+        if let Some(v) = self.kde_best_candidate(rng) {
+            return Some(v);
+        }
+
+        if self.split_good_bad().is_none() {
             return self.init_candidate(state, rng);
-        };
+        }
+
+        self.lock_best();
+        None
+    }
+
+    /// Pure KDE prediction over the sliding-window history: split good/bad,
+    /// sample candidates, keep the best positive density-ratio candidate.
+    /// No side effects (no locking, no pool consumption); used both by
+    /// `suggest_next` and by the learn-mode trigger.
+    pub fn kde_best_candidate(&self, rng: &mut StdRand) -> Option<Vec<f64>> {
+        let (good, bad) = self.split_good_bad()?;
 
         let mut best_candidate: Option<Vec<f64>> = None;
         let mut best_score = f64::NEG_INFINITY;
@@ -485,7 +552,6 @@ impl TpeOptimizer {
         if best_score.is_finite() && best_score > 0.0 {
             best_candidate
         } else {
-            self.lock_best();
             None
         }
     }
@@ -493,26 +559,27 @@ impl TpeOptimizer {
     #[allow(clippy::type_complexity)]
     fn split_good_bad(&self) -> Option<(Vec<Vec<f64>>, Vec<Vec<f64>>)> {
         let s = self.state.read().unwrap();
+        let trials = active_trials(&s);
 
-        if s.trials.len() < self.params.trials_threshold.max(2) {
+        if trials.len() < self.params.trials_threshold.max(2) {
             return None;
         }
 
-        let mut trials = s.trials.clone();
-        trials.sort_by(|a, b| {
+        let mut sorted = trials.to_vec();
+        sorted.sort_by(|a, b| {
             b.reward
                 .partial_cmp(&a.reward)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        let k = ((trials.len() as f64 * self.params.gamma).ceil() as usize).clamp(1, trials.len());
+        let k = ((sorted.len() as f64 * self.params.gamma).ceil() as usize).clamp(1, sorted.len());
 
-        let threshold = trials[k - 1].reward;
+        let threshold = sorted[k - 1].reward;
 
         let mut good = Vec::new();
         let mut bad = Vec::new();
 
-        for t in &s.trials {
+        for t in trials {
             if t.reward >= threshold {
                 good.push(t.vector.clone());
             } else {
@@ -527,11 +594,8 @@ impl TpeOptimizer {
         }
     }
 
-    fn best_by_reward(&self) -> Option<Vec<f64>> {
-        self.state
-            .read()
-            .unwrap()
-            .trials
+    pub fn best_by_reward(&self) -> Option<Vec<f64>> {
+        active_trials(&self.state.read().unwrap())
             .iter()
             .max_by(|a, b| a.reward.partial_cmp(&b.reward).unwrap())
             .map(|t| t.vector.clone())
@@ -543,19 +607,30 @@ impl TpeOptimizer {
             .metadata_map_mut()
             .get_or_insert_with::<TpeHistoryMeta>(Default::default);
         meta.trials.clear();
+        meta.iterations.clear();
         for t in &s.trials {
             meta.trials
                 .push((t.vector.clone(), t.reward, t.active_end_ms));
+            meta.iterations.push(t.iteration);
         }
         meta.max_trials = MAX_TRIALS;
+        meta.history_start = s.history_start;
         meta.last_vec = s.last_vec.clone();
         meta.last_check_ms = Some(now_epoch_ms());
     }
 
     pub fn snapshot_trials_text(&self) -> String {
+        let count = self.state.read().unwrap().trials.len();
+        self.snapshot_trials_text_with_header(&format!("[tpe-trials] count={}", count))
+    }
+
+    /// Full history dump with a caller-provided header line (learn mode adds
+    /// mode/phase/window/trigger/pointer context). Trial lines keep the
+    /// default format byte-for-byte.
+    pub fn snapshot_trials_text_with_header(&self, header: &str) -> String {
         let s = self.state.read().unwrap();
         let mut out = String::new();
-        let _ = writeln!(&mut out, "[tpe-trials] count={}", s.trials.len());
+        let _ = writeln!(&mut out, "{}", header);
         for (i, t) in s.trials.iter().enumerate() {
             let vv = t
                 .vector
@@ -736,5 +811,97 @@ mod tests {
 
         assert!(opt.suggest_next(&mut state, &mut rng).is_none());
         assert!(opt.is_locked());
+    }
+
+    fn push_trial_at(opt: &TpeOptimizer, iteration: u64, vector: Vec<f64>, reward: f64, end_ms: u64) {
+        opt.state.write().unwrap().trials.push(TpeTrial {
+            iteration,
+            vector,
+            reward,
+            active_start_ms: end_ms.saturating_sub(1),
+            active_end_ms: end_ms,
+        });
+    }
+
+    #[test]
+    fn sliding_pointer_keeps_expired_data_but_excludes_it_from_prediction() {
+        let opt = optimizer(0.5, 4, 2);
+        let hour = 3_600_000u64;
+        push_trial_at(&opt, 1, vec![0.9, 0.1], 100.0, hour); // older than 4h at now
+        push_trial_at(&opt, 2, vec![0.2, 0.8], 5.0, 5 * hour);
+        push_trial_at(&opt, 3, vec![0.3, 0.7], 1.0, 5 * hour + 1);
+
+        let now = 6 * hour;
+        opt.advance_sliding_pointer(now, 4.0);
+        assert_eq!(opt.state.read().unwrap().history_start, 1);
+        // expired trial is retained, not deleted
+        assert_eq!(opt.state.read().unwrap().trials.len(), 3);
+        // best-by-reward only sees the windowed trials
+        assert_eq!(opt.best_by_reward().unwrap(), vec![0.2, 0.8]);
+        // split only uses windowed trials
+        let (good, bad) = opt.split_good_bad().unwrap();
+        assert_eq!(good.len() + bad.len(), 2);
+    }
+
+    #[test]
+    fn sliding_pointer_does_not_regress_and_cold_mode_is_unaffected() {
+        let opt = optimizer(0.5, 4, 2);
+        push_trial_at(&opt, 1, vec![0.5, 0.5], 1.0, 10_000);
+        opt.advance_sliding_pointer(20_000, 4.0);
+        assert_eq!(opt.state.read().unwrap().history_start, 0);
+        // cold mode never advances the pointer: full history stays active
+        assert_eq!(opt.best_by_reward().unwrap(), vec![0.5, 0.5]);
+    }
+
+    #[test]
+    fn append_learn_trial_keeps_identical_vectors_distinct() {
+        let opt = optimizer(0.5, 4, 2);
+        opt.append_learn_trial(7, &[0.5, 0.5], 3.0, 0, 10);
+        opt.append_learn_trial(8, &[0.5, 0.5], 3.0, 0, 10);
+        let s = opt.state.read().unwrap();
+        assert_eq!(s.trials.len(), 2);
+        assert_eq!(s.trials[0].iteration, 7);
+        assert_eq!(s.trials[1].iteration, 8);
+    }
+
+    #[test]
+    fn max_trials_drain_adjusts_sliding_pointer() {
+        let opt = optimizer(0.5, 4, 2);
+        for i in 0..MAX_TRIALS {
+            opt.append_learn_trial(i as u64, &[0.5, 0.5], 0.0, 0, i as u64 + 1);
+        }
+        opt.state.write().unwrap().history_start = 10;
+        opt.append_learn_trial(MAX_TRIALS as u64, &[0.5, 0.5], 0.0, 0, MAX_TRIALS as u64 + 1);
+        let s = opt.state.read().unwrap();
+        assert_eq!(s.trials.len(), MAX_TRIALS);
+        assert_eq!(s.history_start, 9);
+    }
+
+    #[test]
+    fn persist_restore_round_trips_iterations_and_pointer() {
+        let mut state = test_state(2, vec![0.5, 0.5]);
+        let opt = optimizer(0.5, 4, 2);
+        opt.append_learn_trial(41, &[0.2, 0.8], 2.0, 0, 10);
+        opt.append_learn_trial(42, &[0.8, 0.2], 1.0, 10, 20);
+        opt.state.write().unwrap().history_start = 1;
+        opt.persist_to_meta(&mut state);
+
+        let opt2 = optimizer(0.5, 4, 2);
+        opt2.restore_once(&state);
+        let s = opt2.state.read().unwrap();
+        assert_eq!(s.trials.len(), 2);
+        assert_eq!(s.trials[0].iteration, 41);
+        assert_eq!(s.trials[1].iteration, 42);
+        assert_eq!(s.history_start, 1);
+    }
+
+    #[test]
+    fn kde_best_candidate_has_no_lock_side_effect() {
+        let opt = optimizer(0.5, 4, 2);
+        push_trial(&opt, 0, vec![0.6, 0.4], 1.0);
+        push_trial(&opt, 1, vec![0.6, 0.4], 0.0);
+        let mut rng = StdRand::with_seed(13);
+        assert!(opt.kde_best_candidate(&mut rng).is_none());
+        assert!(!opt.is_locked());
     }
 }
