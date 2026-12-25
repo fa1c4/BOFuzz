@@ -140,6 +140,7 @@ pub enum TpeInitSource {
     ExternalCandidateFile,
     ExploreCreditsExactFirst,
     EqualSimplexFallback,
+    LearnMode,
 }
 
 #[derive(Serialize, Deserialize, SerdeAny, Clone, Debug)]
@@ -199,6 +200,8 @@ pub enum TpePhase {
     PendingRecompute,
     ActiveWindow,
     LockedBest,
+    /// Learn mode: observation-only windows before the stagnation trigger.
+    Learn,
 }
 
 #[allow(clippy::derivable_impls)]
@@ -312,6 +315,61 @@ pub struct TpeHistoryMeta {
     pub last_corpus: Option<usize>,
     pub last_cov: Option<usize>,
     pub max_trials: usize,
+    /// Learn-mode sliding-window start index: only trials at or after this
+    /// index participate in TPE prediction. Old entries are kept, not deleted.
+    #[serde(default)]
+    pub history_start: usize,
+    /// Persisted per-trial iteration numbers (parallel to `trials`) so learn
+    /// numbering survives restarts and MAX_TRIALS drains. Empty for legacy runs.
+    #[serde(default)]
+    pub iterations: Vec<u64>,
+}
+
+/// Runtime state of `--mode learn`. Present only in learn runs; its presence
+/// is also the persisted mode marker used to reject cross-mode resumes.
+#[derive(Serialize, Deserialize, SerdeAny, Clone, Debug)]
+pub struct LearnModeMeta {
+    /// Stagnation threshold ratio in [0, 1].
+    pub threshold: f64,
+    /// TPE history sliding window length, in hours (> 0).
+    pub sliding_hours: f64,
+    /// One-way gate: TPE participates in energy adjustment once triggered.
+    pub triggered: bool,
+    pub trigger_ms: u64,
+    /// Iteration of the observation trial recorded at the trigger boundary.
+    pub trigger_iteration: u64,
+    /// Learn-phase window clock (0 = not yet initialized).
+    pub window_start_ms: u64,
+    pub window_start_edges: u64,
+    /// Number of completed learn-phase windows.
+    pub window_index: u64,
+    /// f_next snapshot taken at the current window start.
+    pub f_next_snapshot: BitSet,
+    /// uncovered->covered flips accumulated during the current window.
+    pub window_newly_covered: Vec<usize>,
+    /// (window_end_ms, delta_edges) of completed windows, trailing hour only.
+    pub hour_buffer: Vec<(u64, u64)>,
+    /// Next trial iteration to assign (monotonic across learn and active phases).
+    pub next_iteration: u64,
+}
+
+impl Default for LearnModeMeta {
+    fn default() -> Self {
+        Self {
+            threshold: 0.2,
+            sliding_hours: 4.0,
+            triggered: false,
+            trigger_ms: 0,
+            trigger_iteration: 0,
+            window_start_ms: 0,
+            window_start_edges: 0,
+            window_index: 0,
+            f_next_snapshot: Vec::new(),
+            window_newly_covered: Vec::new(),
+            hour_buffer: Vec::new(),
+            next_iteration: 1,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, SerdeAny, Clone, Debug)]

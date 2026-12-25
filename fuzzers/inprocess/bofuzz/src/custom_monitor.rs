@@ -133,7 +133,11 @@ where
 
             if let Some(u) = client.user_monitor.remove("tpe-info") {
                 if let UserStatsValue::String(s) = u.value() {
-                    if let Some(parsed) = parse_tpe_info(s) {
+                    if s.contains("mode=learn") {
+                        // Learn-mode status lines carry their own fields;
+                        // print them verbatim.
+                        to_print.push(format!("[BOFuzz tpe-info] {}", s));
+                    } else if let Some(parsed) = parse_tpe_info(s) {
                         let mut extra = String::new();
                         use std::fmt::Write as _;
                         write!(

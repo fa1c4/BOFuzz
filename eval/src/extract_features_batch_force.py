@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """
 Force re-run of BOFuzz static feature extraction over all fuzzer binaries in
-manifest.json. Copy of oss-fuzz/scripts/extract_features_batch.py with an
-added --force flag: when set, existing *_statistics.json files are ignored
-so every binary is re-extracted (needed after the I03 const-data fix).
+manifest.json. With --force, existing *_statistics.json files are ignored so
+every binary is re-extracted.
 """
 
 import argparse

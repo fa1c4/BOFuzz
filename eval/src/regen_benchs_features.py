@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Re-run fixed features_extractor.py over the benchs/ fuzzer targets."""
+"""Re-run features_extractor.py over the benchs/ fuzzer targets."""
 import subprocess
 import sys
 import time
