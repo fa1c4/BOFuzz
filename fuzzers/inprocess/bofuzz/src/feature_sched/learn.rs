@@ -99,6 +99,14 @@ pub fn stagnation_triggered(
     win < rate_limit
 }
 
+/// Whether inverse re-TPE is due: no new edges for at least `threshold_ms`.
+/// The reference timestamp must be the last time new edges were observed
+/// (initialized at lock time), NOT the per-window clock which resets every
+/// period and would otherwise mask the elapsed idle time.
+pub fn re_tpe_due(last_new_ms: u64, now_ms: u64, threshold_ms: u64) -> bool {
+    now_ms.saturating_sub(last_new_ms) >= threshold_ms
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +162,19 @@ mod tests {
         prune_hour_buffer(&mut buf, now);
         assert_eq!(buf.len(), 2);
         assert_eq!(hour_delta_sum(&buf, now), 30);
+    }
+
+    #[test]
+    fn re_tpe_timing_uses_idle_reference_not_window_clock() {
+        let hour = 3_600_000u64;
+        // last new edges at t=10h; window clock keeps resetting to now.
+        let last_new = 10 * hour;
+        assert!(!re_tpe_due(last_new, 10 * hour + hour - 1, hour));
+        assert!(re_tpe_due(last_new, 10 * hour + hour, hour));
+        assert!(re_tpe_due(last_new, 32 * hour, hour)); // 22h idle -> due
+        // a fresh window-clock reset must NOT refresh the idle reference
+        let window_clock_reset = 32 * hour;
+        assert!(re_tpe_due(last_new, window_clock_reset, hour));
     }
 
     #[test]

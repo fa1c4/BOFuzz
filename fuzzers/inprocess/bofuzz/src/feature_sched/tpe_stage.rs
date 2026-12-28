@@ -862,6 +862,18 @@ impl TpeStage {
             self.start_pending_recompute(state, next)?;
         } else {
             self.opt.lock_best();
+            // Start a fresh locked window aligned to the lock instant so the
+            // first LockedBest period is not a duplicate of the closing one,
+            // and seed the re-TPE idle reference.
+            let lock_meta = state
+                .metadata_map_mut()
+                .get_or_insert_with::<TpeIterationMeta>(Default::default);
+            lock_meta.active_start_ms = Some(now);
+            lock_meta.active_start_edges = Some(current_edges);
+            if lock_meta.last_new_edges_ms.is_none() {
+                lock_meta.last_new_edges_ms = Some(now);
+            }
+            self.reset_learn_observation(state);
             self.set_phase(state, TpePhase::LockedBest);
         }
         self.opt.persist_to_meta(state);
@@ -943,7 +955,9 @@ impl TpeStage {
 
         let start_edges = meta.active_start_edges.unwrap_or(current_edges);
         if current_edges > start_edges {
-            meta.active_start_edges = Some(current_edges);
+            // Refresh the re-TPE idle timer only. Do NOT ratchet the window
+            // reward baseline (active_start_edges): it must stay fixed at the
+            // window start so the closing reward equals the true window Δedges.
             meta.last_new_edges_ms = Some(now);
             state.add_metadata(meta);
             return Ok(());
@@ -952,7 +966,7 @@ impl TpeStage {
             .last_new_edges_ms
             .or(meta.active_start_ms)
             .unwrap_or(now);
-        if now.saturating_sub(last_new) >= self.opt.params.re_tpe_threshold.as_millis() as u64 {
+        if learn::re_tpe_due(last_new, now, self.opt.params.re_tpe_threshold.as_millis() as u64) {
             self.opt.enqueue_inverse_candidates(state, &mut self.rng);
             maybe_export_runtime_data(state, true)?;
             if let Some(next) = self.opt.suggest_next(state, &mut self.rng) {
@@ -1167,5 +1181,119 @@ where
 
     fn clear_progress(&mut self, _state: &mut S) -> Result<(), Error> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feature_sched::{FeatureGlobalsMeta, LearnModeMeta};
+    use libafl::corpus::InMemoryCorpus;
+    use libafl::events::NopEventManager;
+    use libafl::feedbacks::StateInitializer;
+    use libafl::state::StdState;
+    use libafl_bolts::current_time;
+
+    struct NopInit;
+    impl<S> StateInitializer<S> for NopInit {
+        fn init_state(&mut self, _state: &mut S) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    type TestState = StdState<InMemoryCorpus<BytesInput>, BytesInput, StdRand, InMemoryCorpus<BytesInput>>;
+
+    fn locked_state() -> TestState {
+        let mut feedback = NopInit;
+        let mut objective = NopInit;
+        let mut state = StdState::new(
+            StdRand::with_seed(1),
+            InMemoryCorpus::new(),
+            InMemoryCorpus::new(),
+            &mut feedback,
+            &mut objective,
+        )
+        .unwrap();
+        let mut globals = FeatureGlobalsMeta::default();
+        globals.current_v = vec![0.5, 0.5];
+        globals.feature_dim = 2;
+        globals.active_feature_names = vec!["a".into(), "b".into()];
+        state.add_metadata(globals);
+        state.add_metadata(LearnModeMeta {
+            next_iteration: 1,
+            ..Default::default()
+        });
+        let now = current_time().as_millis() as u64;
+        state.add_metadata(TpeIterationMeta {
+            phase: TpePhase::LockedBest,
+            active_start_ms: Some(now),
+            active_start_edges: Some(100),
+            last_new_edges_ms: Some(now),
+            current_iteration: 1,
+            ..Default::default()
+        });
+        state
+            .named_metadata_map_mut()
+            .insert("edges", MapFeedbackMetadata::<u8>::new(8));
+        state
+    }
+
+    fn set_edges(state: &mut TestState, n: usize) {
+        state
+            .named_metadata_map_mut()
+            .get_or_insert_with("edges", || MapFeedbackMetadata::<u8>::new(8))
+            .num_covered_map_indexes = n;
+    }
+
+    fn stage() -> TpeStage {
+        TpeStage::new(
+            TpeParams {
+                period: Duration::from_secs(600),
+                re_tpe_threshold: Duration::from_secs(3600),
+                ..Default::default()
+            },
+            "edges",
+        )
+    }
+
+    /// Regression: mid-window coverage growth must refresh the re-TPE idle
+    /// timer but must NOT ratchet the window reward baseline. The closing
+    /// LockedBest reward must equal the true window Δedges (180 - 100 = 80),
+    /// not 0 as the old baseline-ratcheting bug produced.
+    #[test]
+    fn locked_window_reward_equals_true_delta_edges() {
+        let mut stage = stage();
+        let mut state = locked_state();
+        let mut mgr = NopEventManager {};
+
+        // Mid-window growth (window clock recent): 100 -> 150 -> 180.
+        set_edges(&mut state, 150);
+        stage.learn_locked_tick(&mut state, &mut mgr).unwrap();
+        set_edges(&mut state, 180);
+        stage.learn_locked_tick(&mut state, &mut mgr).unwrap();
+
+        let meta = state.metadata_map().get::<TpeIterationMeta>().unwrap();
+        assert_eq!(
+            meta.active_start_edges,
+            Some(100),
+            "mid-window growth must not ratchet the reward baseline"
+        );
+
+        // Close the window: start far enough in the past to trigger settlement.
+        let now = current_time().as_millis() as u64;
+        state
+            .metadata_map_mut()
+            .get_mut::<TpeIterationMeta>()
+            .unwrap()
+            .active_start_ms = Some(now - 600_000 - 1_000);
+        set_edges(&mut state, 180);
+        stage.learn_locked_tick(&mut state, &mut mgr).unwrap();
+
+        let trials = stage.opt.state.read().unwrap();
+        let last = trials.trials.last().expect("applied trial recorded");
+        assert_eq!(
+            last.reward, 80.0,
+            "LockedBest window reward must equal true window Δedges (180-100)"
+        );
     }
 }
