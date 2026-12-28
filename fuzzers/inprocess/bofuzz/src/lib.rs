@@ -653,7 +653,7 @@ pub extern "C" fn libafl_main() {
                 .long("re-tpe-threshold-secs")
                 .value_parser(clap::value_parser!(u64))
                 .default_value("3600")
-                .help("LockedBest no-new-edge interval before inverse re-TPE")
+                .help("Deprecated/ignored: LockedBest and inverse re-TPE have been removed; TPE now optimizes continuously every window")
         )
         .arg(
             Arg::new("sancov-facfg")

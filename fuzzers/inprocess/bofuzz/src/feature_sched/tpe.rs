@@ -17,7 +17,6 @@ use crate::feature_sched::{
 };
 
 const MAX_TRIALS: usize = 1024;
-pub const INVERSE_LAMBDA: f64 = 0.5;
 
 #[derive(Clone, Debug)]
 pub struct TpeParams {
@@ -56,8 +55,6 @@ pub struct TpeTrial {
 pub struct TpeState {
     pub trials: Vec<TpeTrial>,
     pub last_vec: Vec<f64>,
-    pub lock_best: bool,
-    pub best_fixed: Vec<f64>,
     pub restored_once: bool,
     /// Learn-mode sliding-window start index into `trials`. Stays 0 in cold
     /// mode, so cold behavior is unchanged.
@@ -211,14 +208,6 @@ pub fn sample_one_from_kde(centers: &[Vec<f64>], bw: f64, rng: &mut StdRand) -> 
     Some(logistic_normal_sample(&centers[idx], bw, rng))
 }
 
-pub fn inverse_simplex(best: &[f64]) -> Vec<f64> {
-    let inv = best
-        .iter()
-        .map(|&w| 1.0 / (w.max(0.0) + EPS).powf(INVERSE_LAMBDA))
-        .collect::<Vec<_>>();
-    normalize_simplex_eps(&inv).unwrap_or_else(|_| vec![1.0 / best.len().max(1) as f64; best.len()])
-}
-
 fn normalize_simplex_exact(v: &[f64]) -> Result<Vec<f64>, Error> {
     if v.is_empty() {
         return Ok(Vec::new());
@@ -293,40 +282,6 @@ impl TpeOptimizer {
     #[allow(dead_code)]
     pub fn last_vec(&self) -> Vec<f64> {
         self.state.read().unwrap().last_vec.clone()
-    }
-
-    pub fn is_locked(&self) -> bool {
-        self.state.read().unwrap().lock_best
-    }
-
-    pub fn lock_best(&self) {
-        let best = self.best_by_reward().or_else(|| {
-            let s = self.state.read().unwrap();
-            if s.last_vec.is_empty() {
-                None
-            } else {
-                Some(s.last_vec.clone())
-            }
-        });
-        let mut s = self.state.write().unwrap();
-        if let Some(best) = best {
-            s.best_fixed = best;
-        }
-        s.lock_best = true;
-    }
-
-    pub fn unlock(&self) {
-        self.state.write().unwrap().lock_best = false;
-    }
-
-    pub fn best_vec(&self) -> Option<Vec<f64>> {
-        let s = self.state.read().unwrap();
-        if !s.best_fixed.is_empty() {
-            Some(s.best_fixed.clone())
-        } else {
-            drop(s);
-            self.best_by_reward()
-        }
     }
 
     pub fn observe_trial(
@@ -444,14 +399,6 @@ impl TpeOptimizer {
         }
     }
 
-    pub fn enqueue_inverse_candidates<S: HasMetadata>(&self, state: &mut S, rng: &mut StdRand) {
-        if let Some(best) = self.best_vec() {
-            let inv = inverse_simplex(&best);
-            self.enqueue_samples_around(state, &inv, self.params.samples, rng);
-            self.unlock();
-        }
-    }
-
     pub fn next_untried_from_pool<S: HasMetadata>(&self, state: &mut S) -> Option<Vec<f64>> {
         let hist = active_trials(&self.state.read().unwrap())
             .iter()
@@ -504,10 +451,6 @@ impl TpeOptimizer {
         state: &mut S,
         rng: &mut StdRand,
     ) -> Option<Vec<f64>> {
-        if self.is_locked() {
-            return None;
-        }
-
         if let Some(v) = self.next_untried_from_pool(state) {
             return Some(v);
         }
@@ -516,12 +459,15 @@ impl TpeOptimizer {
             return Some(v);
         }
 
-        if self.split_good_bad().is_none() {
-            return self.init_candidate(state, rng);
+        // KDE found no improving candidate. Do NOT lock/freeze: keep exploring
+        // by perturbing the best-reward trial with logistic-normal noise. This
+        // preserves TPE's anytime nature (continuous optimization every window).
+        if let Some(best) = self.best_by_reward() {
+            return Some(logistic_normal_sample(&best, self.params.bw, rng));
         }
 
-        self.lock_best();
-        None
+        // No history yet: sample around the initialization center.
+        self.init_candidate(state, rng)
     }
 
     /// Pure KDE prediction over the sliding-window history: split good/bad,
@@ -798,19 +744,20 @@ mod tests {
         let candidate = opt.suggest_next(&mut state, &mut rng).unwrap();
 
         assert_valid_simplex(&candidate, 3);
-        assert!(!opt.is_locked());
     }
 
     #[test]
-    fn suggest_next_locks_when_best_density_ratio_is_non_positive() {
+    fn suggest_next_perturbs_best_when_kde_fails() {
+        // Tied rewards: KDE cannot find a positive density-ratio candidate.
+        // Instead of locking, suggest_next must keep exploring (return Some).
         let mut state = test_state(2, vec![0.5, 0.5]);
         let opt = optimizer(0.5, 4, 2);
         push_trial(&opt, 0, vec![0.6, 0.4], 1.0);
         push_trial(&opt, 1, vec![0.6, 0.4], 0.0);
         let mut rng = StdRand::with_seed(13);
 
-        assert!(opt.suggest_next(&mut state, &mut rng).is_none());
-        assert!(opt.is_locked());
+        let candidate = opt.suggest_next(&mut state, &mut rng).unwrap();
+        assert_valid_simplex(&candidate, 2);
     }
 
     fn push_trial_at(opt: &TpeOptimizer, iteration: u64, vector: Vec<f64>, reward: f64, end_ms: u64) {
@@ -896,12 +843,11 @@ mod tests {
     }
 
     #[test]
-    fn kde_best_candidate_has_no_lock_side_effect() {
+    fn kde_best_candidate_none_on_tied_rewards() {
         let opt = optimizer(0.5, 4, 2);
         push_trial(&opt, 0, vec![0.6, 0.4], 1.0);
         push_trial(&opt, 1, vec![0.6, 0.4], 0.0);
         let mut rng = StdRand::with_seed(13);
         assert!(opt.kde_best_candidate(&mut rng).is_none());
-        assert!(!opt.is_locked());
     }
 }

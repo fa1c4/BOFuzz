@@ -566,7 +566,12 @@ impl TpeStage {
                 Ok(())
             }
             TpePhase::ActiveWindow => self.learn_active_tick(state, mgr),
-            TpePhase::LockedBest => self.learn_locked_tick(state, mgr),
+            // LockedBest removed; a legacy persisted phase recovers into
+            // continuous ActiveWindow optimization.
+            TpePhase::LockedBest => {
+                self.set_phase(state, TpePhase::ActiveWindow);
+                self.learn_active_tick(state, mgr)
+            }
         }
     }
 
@@ -858,121 +863,16 @@ impl TpeStage {
         state.add_metadata(meta);
         state.add_metadata(learn_meta.clone());
 
+        // LockedBest removed: suggest_next always yields a vector (KDE or
+        // best-perturbation), so every window keeps optimizing continuously.
         if let Some(next) = self.opt.suggest_next(state, &mut self.rng) {
             self.start_pending_recompute(state, next)?;
-        } else {
-            self.opt.lock_best();
-            // Start a fresh locked window aligned to the lock instant so the
-            // first LockedBest period is not a duplicate of the closing one,
-            // and seed the re-TPE idle reference.
-            let lock_meta = state
-                .metadata_map_mut()
-                .get_or_insert_with::<TpeIterationMeta>(Default::default);
-            lock_meta.active_start_ms = Some(now);
-            lock_meta.active_start_edges = Some(current_edges);
-            if lock_meta.last_new_edges_ms.is_none() {
-                lock_meta.last_new_edges_ms = Some(now);
-            }
-            self.reset_learn_observation(state);
-            self.set_phase(state, TpePhase::LockedBest);
         }
         self.opt.persist_to_meta(state);
         maybe_export_runtime_data(state, true)?;
         self.report_learn_trials(state, mgr, &learn_meta)?;
         let text = self.learn_status_text(state, &learn_meta, now);
         self.report(state, mgr, text)?;
-        Ok(())
-    }
-
-    /// Post-trigger LockedBest: the locked (currently applied) vector stays
-    /// in effect; each period still emits the observation + applied pair.
-    /// Inverse re-TPE after the no-new-edge threshold, as in cold mode.
-    fn learn_locked_tick<S, EM>(&mut self, state: &mut S, mgr: &mut EM) -> Result<(), Error>
-    where
-        S: HasCorpus<BytesInput> + HasMetadata + HasNamedMetadata,
-        EM: EventFirer<BytesInput, S>,
-    {
-        let now = Self::now_ms();
-        let current_edges = self.current_edges(state);
-        let mut meta = state
-            .metadata_map()
-            .get::<TpeIterationMeta>()
-            .cloned()
-            .unwrap_or_default();
-        let mut learn_meta = state
-            .metadata_map()
-            .get::<LearnModeMeta>()
-            .cloned()
-            .unwrap_or_default();
-
-        if let Some(start_ms) = meta.active_start_ms {
-            if now.saturating_sub(start_ms) >= self.opt.params.period.as_millis() as u64 {
-                let start_edges = meta.active_start_edges.unwrap_or(current_edges);
-                let reward = current_edges.saturating_sub(start_edges) as f64;
-                let obs_nodes = learn::observation_nodes(
-                    &learn_meta.f_next_snapshot,
-                    &learn_meta.window_newly_covered,
-                );
-                if let Some(v) = self.observation_vector(state, &obs_nodes) {
-                    self.opt.append_learn_trial(
-                        learn_meta.next_iteration,
-                        &v,
-                        reward,
-                        start_ms,
-                        now,
-                    );
-                    learn_meta.next_iteration += 1;
-                }
-                let locked_vec = get_current_weight_vec(state);
-                if !locked_vec.is_empty() {
-                    self.opt.append_learn_trial(
-                        learn_meta.next_iteration,
-                        &locked_vec,
-                        reward,
-                        start_ms,
-                        now,
-                    );
-                    learn_meta.next_iteration += 1;
-                }
-                if reward > 0.0 {
-                    meta.last_new_edges_ms = Some(now);
-                }
-                learn::prune_hour_buffer(&mut learn_meta.hour_buffer, now);
-                learn_meta.hour_buffer.push((now, reward as u64));
-                self.opt.advance_sliding_pointer(now, learn_meta.sliding_hours);
-                meta.active_start_ms = Some(now);
-                meta.active_start_edges = Some(current_edges);
-                state.add_metadata(meta.clone());
-                state.add_metadata(learn_meta.clone());
-                self.reset_learn_observation(state);
-                self.opt.persist_to_meta(state);
-                maybe_export_runtime_data(state, true)?;
-                self.report_learn_trials(state, mgr, &learn_meta)?;
-                let text = self.learn_status_text(state, &learn_meta, now);
-                self.report(state, mgr, text)?;
-            }
-        }
-
-        let start_edges = meta.active_start_edges.unwrap_or(current_edges);
-        if current_edges > start_edges {
-            // Refresh the re-TPE idle timer only. Do NOT ratchet the window
-            // reward baseline (active_start_edges): it must stay fixed at the
-            // window start so the closing reward equals the true window Δedges.
-            meta.last_new_edges_ms = Some(now);
-            state.add_metadata(meta);
-            return Ok(());
-        }
-        let last_new = meta
-            .last_new_edges_ms
-            .or(meta.active_start_ms)
-            .unwrap_or(now);
-        if learn::re_tpe_due(last_new, now, self.opt.params.re_tpe_threshold.as_millis() as u64) {
-            self.opt.enqueue_inverse_candidates(state, &mut self.rng);
-            maybe_export_runtime_data(state, true)?;
-            if let Some(next) = self.opt.suggest_next(state, &mut self.rng) {
-                self.start_pending_recompute(state, next)?;
-            }
-        }
         Ok(())
     }
 }
@@ -1092,11 +992,10 @@ where
                         .last_new_edges_ms = Some(now);
                 }
 
+                // LockedBest removed: suggest_next always yields a vector, so
+                // every window keeps optimizing continuously (no freezing).
                 if let Some(next) = self.opt.suggest_next(state, &mut self.rng) {
                     self.start_pending_recompute(state, next)?;
-                } else {
-                    self.opt.lock_best();
-                    self.set_phase(state, TpePhase::LockedBest);
                 }
                 self.opt.persist_to_meta(state);
                 maybe_export_runtime_data(state, true)?;
@@ -1136,35 +1035,17 @@ where
                     ),
                 )?;
             }
+            // LockedBest removed; a legacy persisted phase recovers into
+            // continuous ActiveWindow optimization with a fresh window.
             TpePhase::LockedBest => {
                 let now = Self::now_ms();
                 let current_edges = self.current_edges(state);
-                let mut meta = state
-                    .metadata_map()
-                    .get::<TpeIterationMeta>()
-                    .cloned()
-                    .unwrap_or_default();
-                let start_edges = meta.active_start_edges.unwrap_or(current_edges);
-                if current_edges > start_edges {
-                    meta.active_start_edges = Some(current_edges);
-                    meta.last_new_edges_ms = Some(now);
-                    state.add_metadata(meta);
-                    return Ok(());
-                }
-                let last_new = meta
-                    .last_new_edges_ms
-                    .or(meta.active_start_ms)
-                    .unwrap_or(now);
-                if now.saturating_sub(last_new)
-                    >= self.opt.params.re_tpe_threshold.as_millis() as u64
-                {
-                    self.opt.enqueue_inverse_candidates(state, &mut self.rng);
-                    maybe_export_runtime_data(state, true)?;
-
-                    if let Some(next) = self.opt.suggest_next(state, &mut self.rng) {
-                        self.start_pending_recompute(state, next)?;
-                    }
-                }
+                let meta = state
+                    .metadata_map_mut()
+                    .get_or_insert_with::<TpeIterationMeta>(Default::default);
+                meta.active_start_ms = Some(now);
+                meta.active_start_edges = Some(current_edges);
+                meta.phase = TpePhase::ActiveWindow;
             }
             // Unreachable in cold mode (learn runs are routed to perform_learn
             // and cross-mode resumes are rejected); defensive no-op.
@@ -1238,13 +1119,6 @@ mod tests {
         state
     }
 
-    fn set_edges(state: &mut TestState, n: usize) {
-        state
-            .named_metadata_map_mut()
-            .get_or_insert_with("edges", || MapFeedbackMetadata::<u8>::new(8))
-            .num_covered_map_indexes = n;
-    }
-
     fn stage() -> TpeStage {
         TpeStage::new(
             TpeParams {
@@ -1256,44 +1130,25 @@ mod tests {
         )
     }
 
-    /// Regression: mid-window coverage growth must refresh the re-TPE idle
-    /// timer but must NOT ratchet the window reward baseline. The closing
-    /// LockedBest reward must equal the true window Δedges (180 - 100 = 80),
-    /// not 0 as the old baseline-ratcheting bug produced.
+    /// LockedBest has been removed. A legacy persisted LockedBest phase must
+    /// recover into continuous ActiveWindow optimization (no permanent freeze).
     #[test]
-    fn locked_window_reward_equals_true_delta_edges() {
+    fn legacy_lockedbest_recovers_to_continuous_optimization() {
         let mut stage = stage();
-        let mut state = locked_state();
+        let mut state = locked_state(); // phase = LockedBest (legacy)
         let mut mgr = NopEventManager {};
 
-        // Mid-window growth (window clock recent): 100 -> 150 -> 180.
-        set_edges(&mut state, 150);
-        stage.learn_locked_tick(&mut state, &mut mgr).unwrap();
-        set_edges(&mut state, 180);
-        stage.learn_locked_tick(&mut state, &mut mgr).unwrap();
+        stage.perform_learn(&mut state, &mut mgr).unwrap();
 
-        let meta = state.metadata_map().get::<TpeIterationMeta>().unwrap();
-        assert_eq!(
-            meta.active_start_edges,
-            Some(100),
-            "mid-window growth must not ratchet the reward baseline"
-        );
-
-        // Close the window: start far enough in the past to trigger settlement.
-        let now = current_time().as_millis() as u64;
-        state
-            .metadata_map_mut()
-            .get_mut::<TpeIterationMeta>()
+        let phase = state
+            .metadata_map()
+            .get::<TpeIterationMeta>()
             .unwrap()
-            .active_start_ms = Some(now - 600_000 - 1_000);
-        set_edges(&mut state, 180);
-        stage.learn_locked_tick(&mut state, &mut mgr).unwrap();
-
-        let trials = stage.opt.state.read().unwrap();
-        let last = trials.trials.last().expect("applied trial recorded");
+            .phase;
         assert_eq!(
-            last.reward, 80.0,
-            "LockedBest window reward must equal true window Δedges (180-100)"
+            phase,
+            TpePhase::ActiveWindow,
+            "legacy LockedBest must recover into continuous ActiveWindow optimization"
         );
     }
 }

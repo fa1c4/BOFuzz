@@ -37,7 +37,7 @@ VECTORS_CSV = ROOT / "data" / "bofuzz_learn_window_vectors.csv"
 OUT_DIR = ROOT / "results" / "learn"
 
 WINDOW_SECS = 600
-BIN_LABELS = [f"{3*i}–{3*i+3}h" for i in range(8)]
+BIN_LABELS = [f"{4*i}–{4*i+4}h" for i in range(6)]
 FEATURE_NAMES = [
     "bb_instruction_count", "numeric_immediate_count", "string_literal_ref_count",
     "const_data_ref_count", "cmp_inst_count", "arith_bitwise_count", "mem_inst_count",
@@ -83,7 +83,7 @@ def pca(X):
 
 
 def bin_of(window):
-    return min(7, int(window * WINDOW_SECS / 3600 // 3))
+    return min(5, int(window * WINDOW_SECS / 3600 // 4))
 
 
 def time_cmap_norm():
@@ -91,10 +91,10 @@ def time_cmap_norm():
     # HSV hue swept linearly 0deg (red) -> 280deg (purple), S/V fixed,
     # then converted to RGB (linear RGB interpolation would go muddy).
     from matplotlib.colors import hsv_to_rgb
-    hues = np.linspace(0.0, 280.0, 8) / 360.0
-    rgb = hsv_to_rgb(np.stack([hues, np.full(8, 0.9), np.full(8, 0.95)], axis=1))
+    hues = np.linspace(0.0, 280.0, 6) / 360.0
+    rgb = hsv_to_rgb(np.stack([hues, np.full(6, 0.9), np.full(6, 0.95)], axis=1))
     cmap = ListedColormap(rgb)
-    norm = BoundaryNorm(np.arange(9) - 0.5, 8)
+    norm = BoundaryNorm(np.arange(7) - 0.5, 6)
     return cmap, norm
 
 
@@ -179,7 +179,7 @@ def zoom_figure(name, points, coords, ev):
     ax.set_title(f"{SHORT_NAMES.get(name, name)} — crowded regions expanded, gaps compressed",
                  fontsize=8.5, pad=4)
     sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
-    cb = fig.colorbar(sm, ax=ax, ticks=np.arange(8), shrink=0.9, pad=0.02, aspect=16)
+    cb = fig.colorbar(sm, ax=ax, ticks=np.arange(6), shrink=0.9, pad=0.02, aspect=16)
     cb.ax.set_yticklabels(BIN_LABELS, fontsize=6)
     cb.set_label("run time bin", fontsize=7, labelpad=2)
     cb.ax.tick_params(length=2, labelsize=6)
@@ -237,7 +237,7 @@ def main():
         for s in axin.spines.values():
             s.set_linewidth(0.4)
     sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
-    cb = fig.colorbar(sm, ax=fig.axes, ticks=np.arange(8), pad=0.015, aspect=28, shrink=0.9)
+    cb = fig.colorbar(sm, ax=fig.axes, ticks=np.arange(6), pad=0.015, aspect=28, shrink=0.9)
     cb.ax.set_yticklabels(BIN_LABELS, fontsize=6)
     cb.set_label("run time bin", fontsize=7)
     fig.suptitle("BOFuzz learn-mode: density-equalized PCA (crowded expanded, gaps compressed; insets: linear)",
