@@ -1,248 +1,112 @@
 #!/usr/bin/env python3
-"""Density-equalized (monotone nonlinear warp) 2D PCA scatter of BOFuzz
-learn-mode TPE feature weight vectors.
-
-Reads eval/data/bofuzz_learn_window_vectors.csv (one row per window:
-pre-trigger observation vectors merged with post-trigger applied vectors,
-the same-window observation filtered out).
-
-Each axis is monotonically warped by the empirical point distribution
-(85% density-equalizing + 15% linear): crowded regions are expanded, empty
-gaps compressed. Tick labels show the original PC values at their warped
-positions. A small linear-scale context inset is placed automatically in
-the quietest corner. Points are colored by 3-hour run-time bins
-(0-3, ..., 21-24h, viridis); identical vectors (LockedBest / fallback
-repeats) are drawn once with size ~ sqrt(multiplicity).
-
-Outputs eval/results/learn/<target>_learn_vector_zoom.{pdf,svg} and
-all_targets_learn_vector_zoom.{pdf,svg}.
-
-Usage:
-  python3 eval/src/learn_vector_pca_plot.py            # all 6 targets + combined
-  python3 eval/src/learn_vector_pca_plot.py --target curl_curl_fuzzer_http
-"""
-
-import argparse
-import csv
+"""Create the six-target BOFuzz learn-vector PCA scatter in a 3x2 layout."""
+from __future__ import annotations
 from pathlib import Path
-
-import matplotlib
-matplotlib.use("Agg")  # suitable for SSH/headless servers
-import matplotlib.pyplot as plt
 import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 from matplotlib.colors import BoundaryNorm, ListedColormap
+from data_io import read_csv
 
-ROOT = Path(__file__).resolve().parent.parent
-VECTORS_CSV = ROOT / "data" / "bofuzz_learn_window_vectors.csv"
-OUT_DIR = ROOT / "results" / "learn"
-
-WINDOW_SECS = 600
-BIN_LABELS = [f"{4*i}–{4*i+4}h" for i in range(6)]
-FEATURE_NAMES = [
+FEATURES = [
     "bb_instruction_count", "numeric_immediate_count", "string_literal_ref_count",
     "const_data_ref_count", "cmp_inst_count", "arith_bitwise_count", "mem_inst_count",
     "call_count", "cfg_in_degree", "cfg_out_degree", "static_descendant_count",
-    "static_ancestor_count", "entry_depth", "loop_nesting_depth", "loop_boundary_flag",
-    "centrality",
+    "static_ancestor_count", "entry_depth", "loop_nesting_depth", "loop_boundary_flag", "centrality",
 ]
-SHORT_NAMES = {
-    "freetype2_ftfuzzer": "freetype2",
-    "curl_curl_fuzzer_http": "curl",
-    "harfbuzz_hb-shape-fuzzer": "harfbuzz",
-    "mbedtls_fuzz_dtlsclient": "mbedtls",
-    "lcms_cms_transform_fuzzer": "lcms",
-    "openthread_ot-ip6-send-fuzzer": "openthread",
-}
-
-plt.rcParams.update({
-    "pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none",
-    "font.family": "sans-serif", "axes.linewidth": 0.6,
-    "xtick.direction": "in", "ytick.direction": "in",
-    "xtick.major.width": 0.5, "ytick.major.width": 0.5,
-})
+TARGETS = [
+    "freetype2_ftfuzzer", "curl_curl_fuzzer_http", "harfbuzz_hb-shape-fuzzer",
+    "mbedtls_fuzz_dtlsclient", "lcms_cms_transform_fuzzer", "openthread_ot-ip6-send-fuzzer",
+]
+SHORT = {"freetype2_ftfuzzer": "freetype2", "curl_curl_fuzzer_http": "curl",
+         "harfbuzz_hb-shape-fuzzer": "harfbuzz", "mbedtls_fuzz_dtlsclient": "mbedtls",
+         "lcms_cms_transform_fuzzer": "lcms", "openthread_ot-ip6-send-fuzzer": "openthread"}
+WINDOW_SEC = 600
+BIN_LABELS = ["0–4 h", "4–8 h", "8–12 h", "12–16 h", "16–20 h", "20–24 h"]
 
 
-def load_data():
-    targets = {}
-    with open(VECTORS_CSV, newline="", encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            targets.setdefault(r["target"], []).append({
-                "window": int(r["window_id"]),
-                "vec": [float(r[k]) for k in FEATURE_NAMES],
-            })
-    for pts in targets.values():
-        pts.sort(key=lambda p: p["window"])
-    return targets
+def pca(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    x = x - x.mean(axis=0)
+    _, s, vt = np.linalg.svd(x, full_matrices=False)
+    explained = (s * s) / max((s * s).sum(), 1e-12)
+    return x @ vt[:2].T, explained[:2]
 
 
-def pca(X):
-    Xc = X - X.mean(0)
-    _, s, Vt = np.linalg.svd(Xc, full_matrices=False)
-    ev = s**2 / (s**2).sum()
-    return Xc @ Vt[:2].T, ev[:2]
+def warp(values: np.ndarray) -> tuple[np.ndarray, callable]:
+    unique, counts = np.unique(values, return_counts=True)
+    if len(unique) == 1:
+        return np.full_like(values, 0.5, dtype=float), lambda _: unique[0]
+    mid = (np.cumsum(counts) - counts / 2) / len(values)
+    linear = (unique - unique[0]) / (unique[-1] - unique[0])
+    display = 0.85 * mid + 0.15 * linear
+    return np.interp(values, unique, display), lambda x: np.interp(x, display, unique)
 
 
-def bin_of(window):
-    return min(5, int(window * WINDOW_SECS / 3600 // 4))
+def time_bin(window: np.ndarray) -> np.ndarray:
+    return np.minimum(5, (window * WINDOW_SEC // 14400).astype(int))
 
 
-def time_cmap_norm():
-    # 8 equidistant spectrum colors: 赤橙黄绿青蓝紫
-    # HSV hue swept linearly 0deg (red) -> 280deg (purple), S/V fixed,
-    # then converted to RGB (linear RGB interpolation would go muddy).
-    from matplotlib.colors import hsv_to_rgb
-    hues = np.linspace(0.0, 280.0, 6) / 360.0
-    rgb = hsv_to_rgb(np.stack([hues, np.full(6, 0.9), np.full(6, 0.95)], axis=1))
-    cmap = ListedColormap(rgb)
+def main() -> None:
+    df = read_csv("bofuzz_learn_window_vectors.csv")
+    required = {"target", "window_id", *FEATURES}
+    missing = required - set(df.columns)
+    if missing:
+        raise SystemExit(f"Missing columns: {sorted(missing)}")
+    df = df[df.target.isin(TARGETS)].copy()
+    if set(TARGETS) - set(df.target):
+        raise SystemExit(f"Missing targets: {sorted(set(TARGETS) - set(df.target))}")
+
+    cmap = ListedColormap(["#d73027", "#fc8d59", "#fee08b", "#91cf60", "#1a9850", "#4575b4"])
     norm = BoundaryNorm(np.arange(7) - 0.5, 6)
-    return cmap, norm
+    plt.rcParams.update({"pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none"})
+    fig, axes = plt.subplots(3, 2, figsize=(7.8, 10.1), squeeze=False)
+    letters = "abcdef"
+    for i, target in enumerate(TARGETS):
+        ax = axes[i // 2, i % 2]
+        sub = df[df.target == target].sort_values("window_id")
+        x = sub[FEATURES].to_numpy(float)
+        coords, ev = pca(x)
+        px, invx = warp(coords[:, 0]); py, invy = warp(coords[:, 1])
+        bins = time_bin(sub.window_id.to_numpy(int))
+        ax.scatter(px, py, c=bins, cmap=cmap, norm=norm, s=13, alpha=.82,
+                   edgecolors="#222222", linewidths=.18)
+        ax.set_xlim(-.04, 1.04); ax.set_ylim(-.04, 1.04)
+        ticks = np.linspace(.1, .9, 5)
+        ax.set_xticks(ticks, [f"{invx(t):.2f}" for t in ticks], fontsize=6)
+        ax.set_yticks(ticks, [f"{invy(t):.2f}" for t in ticks], fontsize=6)
+        ax.grid(alpha=.16, linewidth=.4)
+        ax.set_title(f"({letters[i]}) {SHORT[target]}", fontsize=9, pad=3)
+        ax.set_xlabel(f"PC1 ({ev[0]:.1%})", fontsize=7)
+        ax.set_ylabel(f"PC2 ({ev[1]:.1%})", fontsize=7)
+        ax.tick_params(length=2)
+        ax.spines["top"].set_visible(False); ax.spines["right"].set_visible(False)
+
+        # Save this panel as an independent figure for LaTeX subfigures.
+        one, one_ax = plt.subplots(figsize=(4.2, 3.5))
+        one_ax.scatter(px, py, c=bins, cmap=cmap, norm=norm, s=22, alpha=.82,
+                       edgecolors="#222222", linewidths=.25)
+        one_ax.set_xlim(-.04, 1.04); one_ax.set_ylim(-.04, 1.04)
+        one_ax.set_xticks(ticks, [f"{invx(t):.2f}" for t in ticks], fontsize=7)
+        one_ax.set_yticks(ticks, [f"{invy(t):.2f}" for t in ticks], fontsize=7)
+        one_ax.set_xlabel(f"PC1 ({ev[0]:.1%})", fontsize=8)
+        one_ax.set_ylabel(f"PC2 ({ev[1]:.1%})", fontsize=8)
+        one_ax.set_title(SHORT[target], fontsize=10)
+        one_ax.grid(alpha=.16, linewidth=.4)
+        one_ax.spines["top"].set_visible(False); one_ax.spines["right"].set_visible(False)
+        one_cb = one.colorbar(plt.cm.ScalarMappable(cmap=cmap, norm=norm), ax=one_ax,
+                              ticks=np.arange(6), pad=.02, aspect=18)
+        one_cb.ax.set_yticklabels(BIN_LABELS, fontsize=6)
+        one_cb.set_label("runtime", fontsize=7)
+        one.tight_layout()
+        individual_dir = Path(__file__).resolve().parent.parent / "results" / "learn"
+        individual_dir.mkdir(parents=True, exist_ok=True)
+        for ext in ("pdf", "svg"):
+            one.savefig(individual_dir / f"{SHORT[target]}_learn_scatter.{ext}",
+                        bbox_inches="tight", pad_inches=.03, facecolor="white")
+        plt.close(one)
 
 
-def density_warp(v, lam=0.15):
-    """Monotone axis warp: expand crowded regions, compress empty gaps.
-
-    Display position blends the empirical CDF (density-equalizing, weight
-    1-lam) with the linear scale (weight lam) so gaps shrink but remain
-    visible. Returns (forward warp, inverse warp).
-    """
-    uniq, counts = np.unique(v, return_counts=True)
-    n = len(v)
-    cum = np.cumsum(counts)
-    mid = (cum - counts / 2.0) / n
-    if uniq[-1] > uniq[0]:
-        lin = (uniq - uniq[0]) / (uniq[-1] - uniq[0])
-    else:
-        lin = np.zeros_like(uniq)
-    disp = (1 - lam) * mid + lam * lin
-
-    def f(x):
-        return np.interp(x, uniq, disp)
-
-    def finv(d):
-        return np.interp(d, disp, uniq)
-
-    return f, finv
-
-
-def quiet_corner(X, Y, size=0.34):
-    """Inset rectangle in the corner containing the fewest points."""
-    corners = {
-        (0.03, 0.03): ((X < 0.4) & (Y < 0.4)).sum(),
-        (0.97 - size, 0.03): ((X > 0.6) & (Y < 0.4)).sum(),
-        (0.03, 0.97 - size): ((X < 0.4) & (Y > 0.6)).sum(),
-        (0.97 - size, 0.97 - size): ((X > 0.6) & (Y > 0.6)).sum(),
-    }
-    x0, y0 = min(corners, key=corners.get)
-    return [x0, y0, size, size]
-
-
-def point_sizes(points, base=24):
-    vecs = np.array([p["vec"] for p in points])
-    _, inv, counts = np.unique(vecs, axis=0, return_inverse=True, return_counts=True)
-    return np.clip(base + 0.55 * base * np.sqrt(counts - 1), base, 6.5 * base), inv
-
-
-def warped_coords(coords):
-    fx, fxinv = density_warp(coords[:, 0])
-    fy, fyinv = density_warp(coords[:, 1])
-    return fx(coords[:, 0]), fy(coords[:, 1]), fxinv, fyinv
-
-
-def save_fig(fig, stem):
-    for ext in ("pdf", "svg"):
-        fig.savefig(OUT_DIR / f"{stem}.{ext}", bbox_inches="tight", pad_inches=0.02)
-    plt.close(fig)
-    print(f"saved {stem}.{{pdf,svg}}")
-
-
-def zoom_figure(name, points, coords, ev):
-    fig, ax = plt.subplots(figsize=(5.6, 4.6), layout="constrained")
-    cmap, norm = time_cmap_norm()
-    bins = np.array([bin_of(p["window"]) for p in points])
-    sizes, inv = point_sizes(points)
-    X, Y, fxinv, fyinv = warped_coords(coords)
-    ax.scatter(X, Y, c=bins, cmap=cmap, norm=norm, marker="o", s=sizes[inv],
-               alpha=0.8, edgecolors="black", linewidths=0.25)
-    td = np.linspace(0.06, 0.94, 5)
-    xl = [f"{fxinv(t):.2f}" for t in td]
-    yl = [f"{fyinv(t):.2f}" for t in td]
-    kx = [i for i in range(len(td)) if i == 0 or xl[i] != xl[i - 1]]
-    ky = [i for i in range(len(td)) if i == 0 or yl[i] != yl[i - 1]]
-    ax.set_xticks(td[kx], [xl[i] for i in kx])
-    ax.set_yticks(td[ky], [yl[i] for i in ky])
-    ax.set_xlim(-0.03, 1.03)
-    ax.set_ylim(-0.03, 1.03)
-    ax.set_xlabel(f"PC1 ({ev[0]:.1%}, density-equalized)", fontsize=8, labelpad=2)
-    ax.set_ylabel(f"PC2 ({ev[1]:.1%}, density-equalized)", fontsize=8, labelpad=2)
-    ax.tick_params(labelsize=6.5, length=2.5)
-    ax.grid(alpha=0.15, linewidth=0.4)
-    ax.set_title(f"{SHORT_NAMES.get(name, name)} — crowded regions expanded, gaps compressed",
-                 fontsize=8.5, pad=4)
-    sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
-    cb = fig.colorbar(sm, ax=ax, ticks=np.arange(6), shrink=0.9, pad=0.02, aspect=16)
-    cb.ax.set_yticklabels(BIN_LABELS, fontsize=6)
-    cb.set_label("run time bin", fontsize=7, labelpad=2)
-    cb.ax.tick_params(length=2, labelsize=6)
-    axin = ax.inset_axes(quiet_corner(X, Y))
-    axin.scatter(coords[:, 0], coords[:, 1], c=bins, cmap=cmap, norm=norm,
-                 marker="o", s=4, alpha=0.8, linewidths=0)
-    axin.set_xticks([])
-    axin.set_yticks([])
-    axin.set_title("linear context", fontsize=6, pad=2)
-    for s in axin.spines.values():
-        s.set_linewidth(0.5)
-    return fig
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--target", default=None, help="draw only this target (no combined figure)")
-    args = parser.parse_args()
-
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    targets = load_data()
-    names = [args.target] if args.target else list(targets)
-
-    panels = []
-    for name in names:
-        points = targets[name]
-        X = np.array([p["vec"] for p in points])
-        coords, ev = pca(X)
-        panels.append((name, points, coords, ev))
-        print(f"{name}: n={len(points)} PC1={ev[0]:.1%} PC2={ev[1]:.1%}")
-        save_fig(zoom_figure(name, points, coords, ev), f"{name}_learn_vector_zoom")
-
-    if args.target:
-        return
-
-    fig = plt.figure(figsize=(7.5, 5.2), layout="constrained")
-    gs = fig.add_gridspec(2, 3, wspace=0.24, hspace=0.34)
-    cmap, norm = time_cmap_norm()
-    for i, (name, points, coords, ev) in enumerate(panels):
-        ax = fig.add_subplot(gs[i // 3, i % 3])
-        bins = np.array([bin_of(p["window"]) for p in points])
-        X, Y, _, _ = warped_coords(coords)
-        ax.scatter(X, Y, c=bins, cmap=cmap, norm=norm,
-                   marker="o", s=11, alpha=0.8, edgecolors="black", linewidths=0.2)
-        ax.set_xlim(-0.03, 1.03)
-        ax.set_ylim(-0.03, 1.03)
-        ax.set_xticks([])
-        ax.set_yticks([])
-        ax.set_title(SHORT_NAMES.get(name, name), fontsize=8.5, pad=3)
-        axin = ax.inset_axes(quiet_corner(X, Y, size=0.30))
-        axin.scatter(coords[:, 0], coords[:, 1], c=bins, cmap=cmap, norm=norm,
-                     marker="o", s=2.5, alpha=0.8, linewidths=0)
-        axin.set_xticks([])
-        axin.set_yticks([])
-        for s in axin.spines.values():
-            s.set_linewidth(0.4)
-    sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
-    cb = fig.colorbar(sm, ax=fig.axes, ticks=np.arange(6), pad=0.015, aspect=28, shrink=0.9)
-    cb.ax.set_yticklabels(BIN_LABELS, fontsize=6)
-    cb.set_label("run time bin", fontsize=7)
-    fig.suptitle("BOFuzz learn-mode: density-equalized PCA (crowded expanded, gaps compressed; insets: linear)",
-                 fontsize=8)
-    save_fig(fig, "all_targets_learn_vector_zoom")
 
 
 if __name__ == "__main__":

@@ -44,6 +44,8 @@ from typing import Dict, Iterable, List, Tuple
 import numpy as np
 import pandas as pd
 
+from data_io import read_csv
+
 
 # =========================
 # Config
@@ -269,21 +271,18 @@ def markdown_escape(value: object) -> str:
 def load_report_data(paths: List[str], script_dir: Path) -> pd.DataFrame:
     frames = []
     for raw_path in paths:
-        path = Path(raw_path)
-        if not path.is_absolute():
-            path = (script_dir / path).resolve()
-
-        if not path.exists():
-            print(f"[WARN] Missing input CSV: {path}")
+        name = Path(raw_path).name
+        try:
+            temp = read_csv(name)
+        except FileNotFoundError:
+            print(f"[WARN] Missing input CSV: {name}")
             continue
-
-        temp = pd.read_csv(path)
-        temp["_input_csv"] = str(path)
+        temp["_input_csv"] = name
         if "source_path" not in temp.columns:
-            temp["source_path"] = str(path)
-        temp["source_path"] = temp["source_path"].fillna(str(path)).astype(str)
+            temp["source_path"] = name
+        temp["source_path"] = temp["source_path"].fillna(name).astype(str)
         frames.append(temp)
-        print(f"[INFO] Loaded {path} shape={temp.shape}")
+        print(f"[INFO] Loaded {name} shape={temp.shape}")
 
     if not frames:
         raise SystemExit("No report data CSV could be loaded.")
@@ -487,9 +486,6 @@ def build_markdown_table(summary: pd.DataFrame, pairwise: pd.DataFrame) -> str:
             mean = get_summary_value(summary, benchmark, fuzzer, "mean")
             std = get_summary_value(summary, benchmark, fuzzer, "std")
             cell = fmt_coverage(mean, std)
-            # Bold the target's highest mean coverage to make the coverage result readable.
-            if not pd.isna(mean) and fuzzer == best_fuzzer:
-                cell = f"**{cell}**"
             row.append(cell)
 
         if best_baseline == "—":
@@ -524,12 +520,73 @@ def build_markdown_table(summary: pd.DataFrame, pairwise: pd.DataFrame) -> str:
 
     notes = [
         "",
-        "Note: fuzzer cells report final edge coverage as mean ± std near 24h. The bold value is the highest mean coverage for that target.",
+        "Note: fuzzer cells report final edge coverage as mean ± std near 24h. The highest-mean coverage cell is shaded light gray in the LaTeX version.",
         f"p_adj is a one-sided permutation test for BOFuzz > the strongest baseline, Holm-adjusted within each target. A12 is Vargha-Delaney effect size for BOFuzz over that baseline.",
         f"Claim is supported only when BOFuzz has the highest mean coverage, p_adj < {ALPHA}, and A12 > 0.5. Run counts are intentionally not shown in the table; the script prints the n-threshold check separately.",
     ]
     return "\n".join(lines + notes)
 
+
+
+def latex_escape(text: object) -> str:
+    value = str(text)
+    return (value.replace("&", r"\&").replace("%", r"\%").replace("_", r"\_")
+            .replace("#", r"\#").replace("$", r"\$").replace("{", r"\{").replace("}", r"\}"))
+
+
+def tex_coverage(mean: float, std: float) -> str:
+    if pd.isna(mean):
+        return r"--"
+    if pd.isna(std):
+        std = 0.0
+    return rf"${int(round(float(mean))):,} \pm {int(round(float(std))):,}$".replace(",", r"{,}")
+
+
+def build_latex_table(summary: pd.DataFrame, pairwise: pd.DataFrame) -> str:
+    """Return an acmart-compatible table with the complete best cell shaded."""
+    lines = [
+        r"% Before \documentclass: \PassOptionsToPackage{table}{xcolor}",
+        r"% Add after \documentclass: \usepackage[table]{xcolor}",
+        r"% Add once in the preamble: \definecolor{tablegray}{RGB}{235,235,235}",
+        r"\begin{table}[t]",
+        r"\centering",
+        r"\scriptsize",
+        r"\caption{RQ1 final edge coverage and statistical comparison against the strongest baseline.}",
+        r"\label{tab:rq1-coverage-statistics}",
+        r"\setlength{\tabcolsep}{3pt}",
+        r"\begin{tabular}{@{}lrrrrrrrlcc@{}}",
+        r"\toprule",
+        r"\textbf{Target} & \textbf{AFL++} & \textbf{TortoiseFuzz} & \textbf{K-Schd} & \textbf{WingFuzz} & \textbf{FunFuzz} & \textbf{LibAFL} & \textbf{BOFuzz} & \textbf{Best baseline} & $p_{\mathrm{adj}}$ & $A_{12}$ \\",
+        r"\midrule",
+    ]
+    for benchmark in benchmark_whitelist:
+        target = benchmark_display_names[benchmark]
+        best_fuzzer, best_mean = best_fuzzer_for_target(summary, benchmark)
+        best_baseline, _ = best_baseline_for_target(summary, benchmark)
+        cells = [latex_escape(target)]
+        for fuzzer in ordered_fuzzers:
+            mean = get_summary_value(summary, benchmark, fuzzer, "mean")
+            std = get_summary_value(summary, benchmark, fuzzer, "std")
+            cell = tex_coverage(mean, std)
+            if not pd.isna(mean) and not pd.isna(best_mean) and np.isclose(mean, best_mean, rtol=0.0, atol=1e-9):
+                cell = rf"\cellcolor{{tablegray}}{{{cell}}}"
+            cells.append(cell)
+        if best_baseline == "—":
+            p_holm, a12 = np.nan, np.nan
+        else:
+            row = pairwise[(pairwise.benchmark == benchmark) & (pairwise.baseline == best_baseline)]
+            p_holm = float(row.iloc[0].p_holm) if not row.empty else np.nan
+            a12 = float(row.iloc[0].A12) if not row.empty else np.nan
+        cells.extend([latex_escape(best_baseline), fmt_p(p_holm), fmt_a12(a12)])
+        lines.append(" & ".join(cells) + r" \\")
+    lines.extend([
+        r"\bottomrule",
+        r"\end{tabular}",
+        r"\vspace{0.5ex}",
+        r"\parbox{\linewidth}{\scriptsize\textbf{Note.} Each cell reports the final mean edge coverage after 24 hours $\pm$ standard deviation. An em dash indicates that the baseline failed to build or run on that target. The highest mean coverage cell on each target is shaded light gray. Best baseline is the non-BOFuzz fuzzer with the highest mean coverage. Columns $p_{\mathrm{adj}}$ and $A_{12}$ report the Holm-adjusted one-sided permutation-test $p$-value and Vargha--Delaney effect size for BOFuzz versus that baseline.}",
+        r"\end{table}",
+    ])
+    return "\n".join(lines)
 
 def print_n_requirement(final_rows: pd.DataFrame) -> None:
     counts = (
@@ -562,17 +619,21 @@ def main() -> None:
     summary = compute_coverage_summary(final_rows)
     pairwise = compute_pairwise_stats(final_rows)
     markdown = build_markdown_table(summary, pairwise)
+    latex = build_latex_table(summary, pairwise)
 
     md_path = out_dir / "rq1_statistics_table.md"
+    tex_path = out_dir / "rq1_statistics_table_gray.tex"
     summary_csv_path = out_dir / "rq1_final_coverage_summary.csv"
     pairwise_csv_path = out_dir / "rq1_statistics_pairwise.csv"
 
     md_path.write_text(markdown + "\n", encoding="utf-8")
+    tex_path.write_text(latex + "\n", encoding="utf-8")
     summary.to_csv(summary_csv_path, index=False)
     pairwise.to_csv(pairwise_csv_path, index=False)
 
     print_n_requirement(final_rows)
     print(f"[INFO] Markdown table written to: {md_path}")
+    print(f"[INFO] LaTeX table written to: {tex_path}")
     print(f"[INFO] Final coverage summary CSV written to: {summary_csv_path}")
     print(f"[INFO] Pairwise statistics CSV written to: {pairwise_csv_path}")
     print("\n" + markdown)
