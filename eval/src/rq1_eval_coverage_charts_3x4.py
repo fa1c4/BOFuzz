@@ -9,13 +9,13 @@ Output: eval/results/fuzzer_coverage_evaluation.{pdf,svg}
 """
 from __future__ import annotations
 
-import math
 from pathlib import Path
 import numpy as np
 import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.ticker import MaxNLocator, StrMethodFormatter
 from data_io import read_csv
 
 FIGURE_NAME = "fuzzer_coverage_evaluation"
@@ -30,8 +30,10 @@ COLORS = {
     "WingFuzz": "#ff7f0e", "FunFuzz": "#9467bd", "LibAFL": "#8c564b",
     "BOFuzz": "#d62728",
 }
-MARKERS = {"AFL++": "o", "TortoiseFuzz": "p", "K-Schd": "^", "WingFuzz": "x",
-           "FunFuzz": "*", "LibAFL": "s", "BOFuzz": "D"}
+MARKERS = {
+    "AFL++": "o", "TortoiseFuzz": "p", "K-Schd": "^", "WingFuzz": "x",
+    "FunFuzz": "*", "LibAFL": "s", "BOFuzz": "D",
+}
 NAME_MAP = {
     "aflplusplus": "AFL++", "tortoisefuzz": "TortoiseFuzz",
     "kscheduler_libfuzzer": "K-Schd", "libfuzzer": "K-Schd",
@@ -146,49 +148,95 @@ def main() -> None:
     if len(targets) != 12:
         raise SystemExit(f"Expected 12 RQ1 targets, found {len(targets)}: {targets}")
 
-    plt.rcParams.update({"pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none"})
-    fig, axes = plt.subplots(3, 4, figsize=(13.6, 9.1), squeeze=False)
+    plt.rcParams.update({
+        "font.family": "sans-serif",
+        "font.sans-serif": ["DejaVu Sans", "Arial", "Liberation Sans"],
+        "pdf.fonttype": 42,
+        "ps.fonttype": 42,
+        "svg.fonttype": "none",
+    })
+    fig, axes = plt.subplots(3, 4, figsize=(12.2, 8.2), squeeze=False)
     handles = {}
     letters = "abcdefghijkl"
+
     for idx, target in enumerate(targets):
         row, col = divmod(idx, 4)
         ax = axes[row, col]
         target_df = df[df.benchmark == target]
+
         for fuzzer in ORDERED_FUZZERS:
             s = sample_hourly(target_df[target_df.fuzzer_norm == fuzzer])
             if s.empty:
                 continue
             color, marker = COLORS[fuzzer], MARKERS[fuzzer]
-            line, = ax.plot(s.time_hours, s["mean"], color=color, marker=marker, markersize=2.6,
-                            linewidth=1.0, label=fuzzer)
-            ax.fill_between(s.time_hours, s["mean"] - s["std"], s["mean"] + s["std"],
-                            color=color, alpha=0.14, linewidth=0)
+            is_line_marker = marker in {"x", "+"}
+            mark_idx = list(range(0, len(s), 2))
+            if (len(s) - 1) not in mark_idx:
+                mark_idx.append(len(s) - 1)
+
+            line, = ax.plot(
+                s.time_hours,
+                s["mean"],
+                color=color,
+                marker=marker,
+                markersize=6.6 if marker == "*" else (5.8 if is_line_marker else 5.2),
+                markevery=mark_idx,
+                markeredgewidth=1.45 if is_line_marker else 0.55,
+                markeredgecolor=color if is_line_marker else "white",
+                linewidth=2.0 if fuzzer == "BOFuzz" else 1.55,
+                zorder=5 if fuzzer == "BOFuzz" else 3,
+                label=fuzzer,
+            )
+            ax.fill_between(
+                s.time_hours,
+                s["mean"] - s["std"],
+                s["mean"] + s["std"],
+                color=color,
+                alpha=0.14,
+                linewidth=0,
+                zorder=2,
+            )
             handles.setdefault(fuzzer, line)
-        ax.set_title(f"({letters[idx]}) {SHORT_NAMES.get(target, target)}", fontsize=9, pad=3)
+
+        ax.set_title(f"({letters[idx]}) {SHORT_NAMES.get(target, target)}", fontsize=12.5, fontweight="semibold", pad=5)
         ax.set_xlim(MIN_X_HOURS, MAX_X_HOURS)
         ax.set_xticks([4, 8, 12, 16, 20, 24])
-        ax.tick_params(axis="both", labelsize=7, length=2)
-        ax.grid(True, alpha=0.24, linewidth=0.5)
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
+        ax.yaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
+        ax.tick_params(axis="both", labelsize=10, length=3.5, width=0.9)
+        ax.grid(True, alpha=0.26, linewidth=0.55)
         ax.set_axisbelow(True)
         if col == 0:
-            ax.set_ylabel("Edges covered", fontsize=8)
+            ax.set_ylabel("Edges covered", fontsize=11.5, fontweight="medium")
         if row == 2:
-            ax.set_xlabel("Time (h)", fontsize=8)
+            ax.set_xlabel("Time (h)", fontsize=11.5, fontweight="medium")
+
         y0 = baseline_at_start(target_df)
         visible = target_df[(target_df.time >= MIN_X_HOURS * 3600) & (target_df.time <= MAX_X_HOURS * 3600)]
         ymax = float(visible.edges_covered.max()) if not visible.empty else y0 + 1
         ax.set_ylim(bottom=max(0, y0), top=max(ymax * 1.02, y0 + 1))
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
+        ax.spines["left"].set_linewidth(0.9)
+        ax.spines["bottom"].set_linewidth(0.9)
 
-    legend = fig.legend([handles[f] for f in ORDERED_FUZZERS if f in handles],
-                        [f for f in ORDERED_FUZZERS if f in handles],
-                        loc="upper center", bbox_to_anchor=(0.5, 0.985), ncol=7,
-                        frameon=False, fontsize=8, handlelength=1.8, columnspacing=1.0)
+    legend = fig.legend(
+        [handles[f] for f in ORDERED_FUZZERS if f in handles],
+        [f for f in ORDERED_FUZZERS if f in handles],
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.99),
+        ncol=7,
+        frameon=False,
+        fontsize=11.5,
+        markerscale=1.35,
+        handlelength=2.4,
+        columnspacing=1.05,
+        handletextpad=0.45,
+    )
     for handle in legend.legend_handles:
-        handle.set_linewidth(1.7)
-    fig.subplots_adjust(left=0.065, right=0.995, bottom=0.065, top=0.91,
-                        wspace=0.23, hspace=0.34)
+        handle.set_linewidth(2.1)
+
+    fig.subplots_adjust(left=0.08, right=0.99, bottom=0.075, top=0.90, wspace=0.32, hspace=0.42)
     out_dir = Path(__file__).resolve().parent.parent / "results"
     out_dir.mkdir(parents=True, exist_ok=True)
     for ext in ("pdf", "svg"):

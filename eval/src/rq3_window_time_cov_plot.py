@@ -1,29 +1,32 @@
 #!/usr/bin/env python3
-"""Read data/window_time_cov.csv and draw grouped boxplots."""
+"""Read data/window_time_cov.csv and draw 2x3 per-target boxplots.
+
+Aligned strictly in figure geometry and typography with rq3_alpha_tuning_plot.py.
+"""
+from __future__ import annotations
 
 from pathlib import Path
-import math
-
 import matplotlib
-matplotlib.use("Agg")  # suitable for SSH/headless servers
-
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.patches import Patch
-from matplotlib.ticker import MultipleLocator
-
+from matplotlib.ticker import MaxNLocator, StrMethodFormatter
+from data_io import read_csv
 
 ROOT = Path(__file__).resolve().parent.parent
 CSV_FILE = ROOT / "data" / "window_time_cov.csv"
 PNG_FILE = ROOT / "results" / "window_time_cov_boxplot.png"
 PDF_FILE = ROOT / "results" / "window_time_cov_boxplot.pdf"
 
+# 与 Fig. 4 (rq3_alpha_tuning_plot.py) 保持完全一致的画布尺寸和边距
+FIGURE_SIZE = (11.4, 4.9)
+LAYOUT_KW = dict(left=0.095, right=0.985, bottom=0.13, top=0.83, wspace=0.30, hspace=0.46)
+
 WINDOWS = ["300s", "600s", "1200s", "2400s"]
-PANELS = [
-    ["freetype2", "curl", "harfbuzz"],
-    ["mbedtls", "lcms", "openthread"],
-]
+DEFAULT_WINDOW = "600s"
+TARGETS = ["freetype2", "curl", "harfbuzz", "mbedtls", "lcms", "openthread"]
 
 COLORS = {
     "300s": "#6F91C2",
@@ -50,17 +53,13 @@ REQUIRED_COLUMNS = [
 
 
 def load_data() -> pd.DataFrame:
-    if not CSV_FILE.is_file():
-        raise FileNotFoundError(
-            f"未找到 {CSV_FILE}\n"
-            "请确认 eval/data/window_time_cov.csv 存在。"
-        )
+    if CSV_FILE.is_file():
+        df = pd.read_csv(CSV_FILE, skip_blank_lines=True)
+    else:
+        df = read_csv(CSV_FILE.name, skip_blank_lines=True)
 
-    # CSV 行之间存在空行也可以正常读取。
-    df = pd.read_csv(CSV_FILE, skip_blank_lines=True)
     df.columns = df.columns.str.strip()
-
-    missing = [column for column in REQUIRED_COLUMNS if column not in df.columns]
+    missing = [col for col in REQUIRED_COLUMNS if col not in df.columns]
     if missing:
         raise ValueError("CSV 缺少必要列: " + ", ".join(missing))
 
@@ -68,8 +67,8 @@ def load_data() -> pd.DataFrame:
     df["target"] = df["target"].astype(str).str.strip()
     df["window"] = df["window"].astype(str).str.strip()
 
-    number_columns = REQUIRED_COLUMNS[2:]
-    df[number_columns] = df[number_columns].apply(pd.to_numeric, errors="raise")
+    num_cols = REQUIRED_COLUMNS[2:]
+    df[num_cols] = df[num_cols].apply(pd.to_numeric, errors="raise")
 
     valid = (
         (df["lower_whisker"] <= df["q1"])
@@ -91,7 +90,6 @@ def load_data() -> pd.DataFrame:
 
 
 def as_bxp_stats(row: pd.Series) -> dict:
-    """Convert one five-number summary to matplotlib.bxp format."""
     return {
         "whislo": float(row["lower_whisker"]),
         "q1": float(row["q1"]),
@@ -102,122 +100,116 @@ def as_bxp_stats(row: pd.Series) -> dict:
     }
 
 
-def draw_panel(ax: plt.Axes, df: pd.DataFrame, targets: list[str]) -> None:
-    centers = np.arange(len(targets), dtype=float)
-    offsets = {
-        "300s": -0.27,
-        "600s": -0.09,
-        "1200s": 0.09,
-        "2400s": 0.27,
-    }
-
-    for window in WINDOWS:
-        stats = [as_bxp_stats(df.loc[(target, window)]) for target in targets]
-
-        ax.bxp(
-            stats,
-            positions=centers + offsets[window],
-            widths=0.15,
-            patch_artist=True,
-            showfliers=False,
-            manage_ticks=False,
-            boxprops={
-                "facecolor": COLORS[window],
-                "edgecolor": "#303030",
-                "linewidth": 0.9,
-                "hatch": HATCHES[window],
-                "alpha": 0.82,
-            },
-            medianprops={"color": "#202020", "linewidth": 1.2},
-            whiskerprops={"color": "#303030", "linewidth": 0.9},
-            capprops={"color": "#303030", "linewidth": 0.9},
-            zorder=3,
-        )
-
-    ax.set_xticks(centers)
-    ax.set_xticklabels(targets, fontweight="bold")
-    ax.set_xlim(-0.55, len(targets) - 0.45)
-
-    # Each subplot uses its own y-axis range.
-    panel_df = df[df.index.get_level_values("target").isin(targets)]
-    ymin = float(panel_df["lower_whisker"].min())
-    ymax = float(panel_df["upper_whisker"].max())
-    span = max(ymax - ymin, 1.0)
-    padding = max(span * 0.055, 35.0)
-    lower = math.floor((ymin - padding) / 100.0) * 100.0
-    upper = math.ceil((ymax + padding) / 100.0) * 100.0
-    ax.set_ylim(lower, upper)
-    ax.yaxis.set_major_locator(MultipleLocator(500))
-
-    ax.yaxis.grid(True, linewidth=0.75, alpha=0.28)
-    ax.set_axisbelow(True)
-    ax.tick_params(axis="both", direction="out", length=3, width=0.8)
-
-    for spine in ax.spines.values():
-        spine.set_color("#303030")
-        spine.set_linewidth(0.8)
-
-
 def main() -> None:
     df = load_data()
 
-    plt.rcParams.update(
-        {
-            "font.family": "sans-serif",
-            "font.sans-serif": ["DejaVu Sans", "Arial", "Liberation Sans"],
-            "font.size": 11,
-            "axes.labelsize": 12,
-            "xtick.labelsize": 11,
-            "ytick.labelsize": 10,
-            "pdf.fonttype": 42,
-            "ps.fonttype": 42,
-        }
-    )
+    plt.rcParams.update({
+        "font.family": "sans-serif",
+        "font.sans-serif": ["DejaVu Sans", "Arial", "Liberation Sans"],
+        "font.size": 11,
+        "axes.labelsize": 11.5,
+        "xtick.labelsize": 10,
+        "ytick.labelsize": 10,
+        "pdf.fonttype": 42,
+        "ps.fonttype": 42,
+        "svg.fonttype": "none",
+        "hatch.linewidth": 0.70,
+    })
 
-    fig, axes = plt.subplots(1, 2, figsize=(10.4, 3.35))
-    draw_panel(axes[0], df, PANELS[0])
-    draw_panel(axes[1], df, PANELS[1])
-    axes[0].set_ylabel("24h Coverage", fontweight="bold")
+    fig, axes = plt.subplots(2, 3, figsize=FIGURE_SIZE, squeeze=False)
+    positions = np.arange(len(WINDOWS), dtype=float)
+    def_idx = WINDOWS.index(DEFAULT_WINDOW)
+    letters = "abcdef"
+
+    for idx, target in enumerate(TARGETS):
+        r, c = divmod(idx, 3)
+        ax = axes[r, c]
+
+        # 用浅绿色背景条柔和突出默认 600s 窗口
+        ax.axvspan(def_idx - 0.38, def_idx + 0.38, color=COLORS[DEFAULT_WINDOW], alpha=0.11, zorder=1)
+
+        lows, highs = [], []
+        for pos, window in zip(positions, WINDOWS):
+            row = df.loc[(target, window)]
+            lows.append(float(row["lower_whisker"]))
+            highs.append(float(row["upper_whisker"]))
+            ax.bxp(
+                [as_bxp_stats(row)],
+                positions=[pos],
+                widths=0.52,
+                patch_artist=True,
+                showfliers=False,
+                manage_ticks=False,
+                boxprops={
+                    "facecolor": COLORS[window],
+                    "edgecolor": "#2b2b2b",
+                    "linewidth": 0.95,
+                    "hatch": HATCHES[window],
+                    "alpha": 0.85,
+                },
+                medianprops={"color": "#1a1a1a", "linewidth": 1.4},
+                whiskerprops={"color": "#2b2b2b", "linewidth": 0.95},
+                capprops={"color": "#2b2b2b", "linewidth": 0.95},
+                zorder=3,
+            )
+
+        # 独立自适应 y 轴范围，彻底避免 curl / harfbuzz / lcms 被压扁
+        ymin, ymax = min(lows), max(highs)
+        span = max(ymax - ymin, 1.0)
+        pad = max(span * 0.16, ymax * 0.004, 15.0)
+        ax.set_ylim(max(0.0, ymin - pad), ymax + pad)
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+        ax.yaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
+
+        ax.set_xlim(-0.55, len(WINDOWS) - 0.45)
+        ax.set_xticks(positions)
+        ax.set_xticklabels(WINDOWS)
+        ax.set_title(f"({letters[idx]}) {target}", fontsize=12.5, fontweight="semibold", pad=5)
+        ax.yaxis.grid(True, linestyle="--", linewidth=0.6, alpha=0.35)
+        ax.set_axisbelow(True)
+        ax.tick_params(axis="both", direction="out", length=3.5, width=0.9)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.spines["left"].set_linewidth(0.9)
+        ax.spines["bottom"].set_linewidth(0.9)
+
+    fig.supylabel("24h Coverage (edges)", fontsize=12, fontweight="semibold", x=0.014)
+    fig.supxlabel("TPE observation window length", fontsize=12, fontweight="semibold", y=0.025)
 
     handles = [
         Patch(
-            facecolor=COLORS[window],
-            edgecolor="#303030",
+            facecolor=COLORS[w],
+            edgecolor="#2b2b2b",
             linewidth=0.9,
-            hatch=HATCHES[window],
-            alpha=0.82,
-            label=window,
+            hatch=HATCHES[w],
+            alpha=0.85,
+            label=f"{w} (default)" if w == DEFAULT_WINDOW else w,
         )
-        for window in WINDOWS
+        for w in WINDOWS
     ]
-    legend = fig.legend(
+    fig.legend(
         handles=handles,
         loc="upper center",
-        bbox_to_anchor=(0.5, 1.015),
+        bbox_to_anchor=(0.5, 0.985),
         ncol=4,
         frameon=False,
-        columnspacing=1.25,
-        handlelength=1.9,
-        handleheight=1.1,
+        fontsize=11.5,
+        columnspacing=1.35,
+        handlelength=2.1,
+        handleheight=1.2,
         handletextpad=0.45,
     )
-    for text in legend.get_texts():
-        text.set_fontweight("bold")
 
-    fig.subplots_adjust(
-        left=0.075,
-        right=0.988,
-        bottom=0.16,
-        top=0.84,
-        wspace=0.22,
-    )
+    fig.subplots_adjust(**LAYOUT_KW)
 
-    fig.savefig(PNG_FILE, dpi=300, bbox_inches="tight", pad_inches=0.04)
-    fig.savefig(PDF_FILE, bbox_inches="tight", pad_inches=0.04)
+    PNG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    # 不使用 bbox_inches="tight"，保证与 Fig. 4 输出画布和子图位置像素级一致
+    fig.savefig(PNG_FILE, dpi=300, facecolor="white")
+    fig.savefig(PDF_FILE, facecolor="white")
     plt.close(fig)
 
-    print(f"已生成: {PNG_FILE}")
-    print(f"已生成: {PDF_FILE}")
+    print(f"[INFO] 已生成: {PNG_FILE}")
+    print(f"[INFO] 已生成: {PDF_FILE}")
 
 
 if __name__ == "__main__":
