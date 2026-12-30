@@ -704,7 +704,7 @@ class BBCache(object):
 def normalization_metadata():
     return {
         "schema_version": FEATURE_SCHEMA_VERSION,
-        "default": "nonnegative_log1p_minmax",
+        "default": "nonnegative_minmax",
         "range": "[0, 1]",
         "eps": NORMALIZATION_EPS,
         "binary_features": sorted(RAW_BINARY_FEATURES),
@@ -713,25 +713,30 @@ def normalization_metadata():
     }
 
 
-def _normalize_nonnegative_log1p_minmax_feature(name, raw_values):
+def _normalize_nonnegative_minmax_feature(name, raw_values):
+    """Pure linear min-max normalization into [0, 1] (paper Eq. 6).
+
+    Inputs are coerced to non-negative finite floats first. Binary features
+    in ``RAW_BINARY_FEATURES`` stay 0/1; constant spans collapse to 0.0.
+    No log transform is applied, matching Sections 3.1/3.2 of the paper.
+    """
     xs = [max(0.0, finite_or_zero(x)) for x in raw_values]
 
     if name in RAW_BINARY_FEATURES:
         return [1.0 if x > 0.0 else 0.0 for x in xs]
 
-    ts = [math.log1p(x) for x in xs]
-    if not ts:
+    if not xs:
         return []
 
-    lo = min(ts)
-    hi = max(ts)
+    lo = min(xs)
+    hi = max(xs)
     span = hi - lo
     if span <= NORMALIZATION_EPS:
-        return [0.0 for _ in ts]
+        return [0.0 for _ in xs]
 
     out = []
-    for t in ts:
-        v = (t - lo) / span
+    for x in xs:
+        v = (x - lo) / (span + NORMALIZATION_EPS)
         v = min(1.0, max(0.0, finite_or_zero(v)))
         out.append(v)
     return out
@@ -745,7 +750,7 @@ def normalize_blocks(blocks):
 
     for name in ATTR_NAMES:
         raw_values = [b.get_raw_attr(name) for b in bblist]
-        norm_values = _normalize_nonnegative_log1p_minmax_feature(name, raw_values)
+        norm_values = _normalize_nonnegative_minmax_feature(name, raw_values)
 
         for b, v in zip(bblist, norm_values):
             fv = float(v)
@@ -1949,7 +1954,7 @@ def build_voronoi_runtime_feature_arrays(blocks, node_order, schema_features,
             arr.append(aggregate_voronoi_region(
                 values_by_node, region, node_assignment, gamma,
             ))
-        feature_arrays[feature_name] = _normalize_nonnegative_log1p_minmax_feature(
+        feature_arrays[feature_name] = _normalize_nonnegative_minmax_feature(
             feature_name, arr,
         )
 
@@ -2359,9 +2364,46 @@ def run_facfg_self_tests():
 
     normalization = normalization_metadata()
     check("normalization policy uses numeric schema_version",
-          normalization.get("default") == "nonnegative_log1p_minmax"
+          normalization.get("default") == "nonnegative_minmax"
           and type(normalization.get("schema_version")) is int
           and normalization["schema_version"] == FEATURE_SCHEMA_VERSION)
+
+    print("[self-test] linear min-max normalization (paper Eq. 6, no log1p)")
+    lin = _normalize_nonnegative_minmax_feature(
+        "bb_instruction_count", [0, 1, 2, 3, 4],
+    )
+    # log1p+min-max would give ~[0, .431, .683, .862, 1]; linear gives quarters.
+    check("minmax([0,1,2,3,4]) == [0,.25,.5,.75,1] within 1e-5",
+          len(lin) == 5
+          and all(_approx(a, b, tol=1e-5)
+                  for a, b in zip(lin, [0.0, 0.25, 0.5, 0.75, 1.0])),
+          f"got {lin}")
+
+    bin_vals = _normalize_nonnegative_minmax_feature(
+        "loop_boundary_flag", [0.0, 1.0, 5.0, 0.0, 2.0],
+    )
+    check("binary loop_boundary_flag stays {0.0, 1.0}",
+          bin_vals == [0.0, 1.0, 1.0, 0.0, 1.0]
+          and set(bin_vals) <= {0.0, 1.0},
+          f"got {bin_vals}")
+
+    const_vals = _normalize_nonnegative_minmax_feature(
+        "call_count", [5.0, 5.0, 5.0],
+    )
+    check("constant array maps to all zeros",
+          const_vals == [0.0, 0.0, 0.0], f"got {const_vals}")
+
+    dirty = _normalize_nonnegative_minmax_feature(
+        "mem_inst_count",
+        [-3.0, float("nan"), float("inf"), -float("inf"), 2.0, 4.0],
+    )
+    check("negative/NaN/inf coerce to 0.0 before normalization",
+          len(dirty) == 6 and dirty[:4] == [0.0, 0.0, 0.0, 0.0],
+          f"got {dirty}")
+    check("normalized outputs stay within [0, 1]",
+          all(0.0 <= v <= 1.0 for v in dirty), f"got {dirty}")
+    check("empty input returns []",
+          _normalize_nonnegative_minmax_feature("call_count", []) == [])
 
     print("[self-test] uniform values")
     z_uniform = [1.0, 1.0, 1.0, 1.0]
@@ -3615,7 +3657,7 @@ def run_extraction(args):
                 feature_arrays_by_name[spec["name"]].append(v)
         for spec in schema_features:
             name = spec["name"]
-            feature_arrays_by_name[name] = _normalize_nonnegative_log1p_minmax_feature(
+            feature_arrays_by_name[name] = _normalize_nonnegative_minmax_feature(
                 name, feature_arrays_by_name[name],
             )
 
