@@ -47,7 +47,7 @@ LLVM/Clang 17, Python 3.10–3.12, IDA Pro 9.3.
 | Component | Requirement |
 |---|---|
 | OS | Linux x86_64 |
-| Rust | **1.89.0** via rustup (edition 2021) |
+| Rust | **1.89.0** via rustup (edition 2021). Pinned by `fuzzers/inprocess/bofuzz/rust-toolchain.toml` — newer toolchains break LibAFL 0.15 observer matching |
 | LLVM/Clang | 15+ (17 used in the reference builds); `lld` recommended |
 | Python | ≥ 3.8 (extractor is pure stdlib — no numpy/scipy/pandas) |
 | IDA Pro | **9.3** with IDALIB (`libidalib.so`) and a valid license (`~/.idapro`) |
@@ -73,6 +73,10 @@ python3 ~/ida-pro-9.3/idalib/python/py-activate-idalib.py
 ```
 
 ## Build the engine
+
+The crate pins Rust 1.89.0 via `rust-toolchain.toml` (rustup downloads it
+automatically); building with a newer toolchain fails at runtime with
+`KeyNotFound("Observer not found")` during corpus load.
 
 ```shell
 cd fuzzers/inprocess/bofuzz

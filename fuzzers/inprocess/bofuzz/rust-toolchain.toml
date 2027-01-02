@@ -1,0 +1,5 @@
+# BOFuzz engine must be built with Rust 1.89.0.
+# Newer toolchains (e.g. 1.98) break LibAFL 0.15 observer name matching
+# ("KeyNotFound: Observer not found" during initial corpus load).
+[toolchain]
+channel = "1.89.0"
